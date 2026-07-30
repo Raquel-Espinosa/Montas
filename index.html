@@ -1,0 +1,1943 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#171b20">
+<title>Control de Montacargas — Almacén</title>
+<!--
+================================================================================================
+  CONTROL DE SOLICITUDES DE MONTACARGAS  ·  Aplicación de una sola página
+  ----------------------------------------------------------------------------------------------
+  Archivo autocontenido (HTML5 + CSS3 + JavaScript ES6), sin dependencias ni frameworks.
+  La base de datos es un Google Sheet al que se accede mediante una Web App de Google Apps
+  Script (ver Code.gs). Publicable tal cual en GitHub Pages.
+
+  CONEXIÓN: la URL /exec de la Web App ya está en CONFIG.API_URL (al inicio del script).
+
+  ORGANIZACIÓN DEL CÓDIGO (módulos independientes dentro del mismo archivo):
+    CONFIG    parámetros y catálogos base
+    Util      utilidades puras (fechas, formatos, agrupaciones)
+    API       transporte HTTP hacia Apps Script (POST + respaldo JSONP)
+    Store     estado en memoria y sesión persistida
+    UI        componentes reutilizables: avisos, modal, tablas, chips, iconos
+    Graf      gráficos SVG propios (barras, líneas, pastel)
+    Vistas    una función por pantalla; se registran en VISTAS
+    App       arranque, navegación, permisos y sincronización periódica
+================================================================================================
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* ===================================== 1. TOKENS DE DISEÑO =====================================
+   Paleta tomada del piso de almacén: concreto, acero pintado y una sola nota de amarillo de
+   seguridad reservada para lo que exige atención (turno activo, tarea pendiente, foco). */
+:root{
+  --carbon:#171b20; --steel:#232b34; --steel-2:#2f3945;
+  --concrete:#eef0f2; --card:#ffffff; --line:#d9dde2; --line-soft:#e8ebee;
+  --text:#1b2127; --muted:#69727c; --muted-2:#8b949e;
+  --hi-vis:#f2c318; --hi-vis-dark:#8a6f00;
+  --pendiente:#9a6100; --aceptada:#245d86; --proceso:#6b4e00; --finalizada:#146b5c;
+  --confirmada:#3f6b1f; --cancelada:#8d2727; --danger:#b3261e;
+  --r:10px; --r-sm:6px;
+  --sh:0 1px 2px rgba(23,27,32,.06), 0 6px 16px rgba(23,27,32,.05);
+  --side:248px;
+  --display:'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --body:'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono:'IBM Plex Mono', ui-monospace, 'Courier New', monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--concrete); color:var(--text);
+  font-family:var(--body); font-size:14px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4{font-family:var(--display); font-weight:600; letter-spacing:.02em; margin:0}
+h1{font-size:26px; text-transform:uppercase}
+h2{font-size:20px; text-transform:uppercase}
+h3{font-size:16px; text-transform:uppercase; letter-spacing:.06em}
+a{color:inherit}
+button{font-family:inherit}
+:focus-visible{outline:3px solid var(--hi-vis); outline-offset:2px}
+.mono{font-family:var(--mono); font-variant-numeric:tabular-nums}
+.hidden{display:none !important}
+
+/* Elemento firma: franja de seguridad. Aparece bajo la barra superior, en el ítem activo del
+   menú y en el avance del flujo de la tarea. Es la única decoración del sistema. */
+.hazard{
+  height:5px; flex:none;
+  background:repeating-linear-gradient(115deg, var(--hi-vis) 0 14px, var(--carbon) 14px 28px);
+}
+
+/* ===================================== 2. ESTRUCTURA ===================================== */
+.app{display:flex; min-height:100vh}
+.sidebar{
+  width:var(--side); flex:none; background:var(--carbon); color:#eef1f4;
+  display:flex; flex-direction:column; position:sticky; top:0; height:100vh;
+}
+.side-head{padding:18px 18px 14px; border-bottom:1px solid #2b333c}
+.side-head .mark{display:flex; align-items:center; gap:10px}
+.side-head .mark svg{width:26px; height:26px; color:var(--hi-vis)}
+.side-head strong{font-family:var(--display); font-size:19px; text-transform:uppercase; letter-spacing:.04em; line-height:1.1}
+.side-head small{display:block; color:var(--muted-2); font-size:11px; letter-spacing:.12em; text-transform:uppercase; margin-top:8px}
+.nav{padding:10px 8px; display:flex; flex-direction:column; gap:2px; overflow-y:auto; flex:1}
+.nav button{
+  display:flex; align-items:center; gap:11px; width:100%; text-align:left; cursor:pointer;
+  background:none; border:0; border-radius:var(--r-sm); color:#c8ced5;
+  padding:10px 11px; font-size:13.5px; font-weight:500; position:relative;
+}
+.nav button svg{width:18px; height:18px; flex:none; opacity:.85}
+.nav button:hover{background:#20272f; color:#fff}
+.nav button[aria-current="page"]{background:var(--steel); color:#fff}
+.nav button[aria-current="page"]::before{
+  content:""; position:absolute; left:0; top:6px; bottom:6px; width:4px; border-radius:2px;
+  background:repeating-linear-gradient(180deg, var(--hi-vis) 0 6px, var(--carbon) 6px 12px);
+}
+.nav .badge{
+  margin-left:auto; background:var(--hi-vis); color:#3a2f00; font-family:var(--mono);
+  font-size:11px; font-weight:600; padding:1px 6px; border-radius:20px;
+}
+.side-foot{padding:14px; border-top:1px solid #2b333c; font-size:12.5px}
+.side-foot .who{color:#fff; font-weight:600}
+.side-foot .rol{color:var(--muted-2); text-transform:uppercase; letter-spacing:.09em; font-size:10.5px; margin-top:2px}
+.side-foot .acts{display:flex; gap:8px; margin-top:12px}
+
+.main{flex:1; min-width:0; display:flex; flex-direction:column}
+.topbar{
+  background:var(--card); border-bottom:1px solid var(--line);
+  display:flex; align-items:center; gap:14px; padding:12px 20px; min-height:60px;
+  position:sticky; top:0; z-index:20;
+}
+.topbar .titles{min-width:0}
+.topbar .titles p{margin:2px 0 0; color:var(--muted); font-size:12.5px}
+.topbar .right{margin-left:auto; display:flex; align-items:center; gap:10px}
+.burger{display:none; background:none; border:1px solid var(--line); border-radius:var(--r-sm); padding:7px; cursor:pointer}
+.burger svg{width:18px; height:18px; display:block}
+.content{padding:20px; display:flex; flex-direction:column; gap:16px; max-width:1400px; width:100%}
+.sync{color:var(--muted-2); font-size:11.5px; letter-spacing:.04em; font-family:var(--mono)}
+
+/* ===================================== 3. COMPONENTES ===================================== */
+.card{background:var(--card); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--sh)}
+.card-h{
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:14px 16px; border-bottom:1px solid var(--line-soft);
+}
+.card-h h3{margin-right:auto}
+.card-b{padding:16px}
+.grid{display:grid; gap:16px}
+.g-2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.g-3{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; cursor:pointer;
+  border:1px solid var(--line); background:var(--card); color:var(--text);
+  padding:8px 13px; border-radius:var(--r-sm); font-size:13px; font-weight:600;
+  transition:background .12s, border-color .12s, transform .06s;
+}
+.btn svg{width:16px; height:16px}
+.btn:hover{background:#f6f7f8; border-color:#c9cfd6}
+.btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.5; cursor:not-allowed}
+.btn-primary{background:var(--steel); border-color:var(--steel); color:#fff}
+.btn-primary:hover{background:var(--steel-2); border-color:var(--steel-2)}
+.btn-vis{background:var(--hi-vis); border-color:#dcb00f; color:#3a2f00}
+.btn-vis:hover{background:#e5b810; border-color:#c99f0d}
+.btn-danger{color:var(--danger); border-color:#e6c9c7}
+.btn-danger:hover{background:#fcf3f2}
+.btn-sm{padding:5px 9px; font-size:12px}
+.btn-ghost{border-color:transparent; background:transparent}
+.btn-ghost:hover{background:#f1f3f5}
+.side-foot .btn{background:#20272f; border-color:#333c46; color:#dfe4e9}
+.side-foot .btn:hover{background:#2a333d}
+
+.chip{
+  display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:20px;
+  font-size:11.5px; font-weight:600; letter-spacing:.04em; text-transform:uppercase;
+  border:1px solid currentColor; white-space:nowrap;
+}
+.chip::before{content:""; width:6px; height:6px; border-radius:50%; background:currentColor}
+.e-Pendiente{color:var(--pendiente); background:#fdf5e7}
+.e-Aceptada{color:var(--aceptada); background:#eef5fa}
+.e-En-proceso{color:var(--proceso); background:#fbf6e0}
+.e-Finalizada{color:var(--finalizada); background:#eaf5f2}
+.e-Confirmada{color:var(--confirmada); background:#f0f6e9}
+.e-Cancelada{color:var(--cancelada); background:#fbf0f0}
+.tag{
+  display:inline-block; font-family:var(--display); text-transform:uppercase; letter-spacing:.06em;
+  font-size:12.5px; font-weight:600; background:#eef0f2; border:1px solid var(--line);
+  padding:1px 8px; border-radius:var(--r-sm); color:#39424b;
+}
+
+/* Indicadores del tablero */
+.kpi{padding:14px 16px; display:flex; flex-direction:column; gap:4px}
+.kpi .lbl{font-size:11px; text-transform:uppercase; letter-spacing:.1em; color:var(--muted)}
+.kpi .num{font-family:var(--mono); font-size:27px; font-weight:600; line-height:1.1}
+.kpi .sub{font-size:12px; color:var(--muted-2)}
+.kpi.acento{border-left:4px solid var(--hi-vis)}
+
+/* Formularios */
+.field{display:flex; flex-direction:column; gap:6px; margin-bottom:14px}
+.field > label{font-size:12px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted)}
+input,select,textarea{
+  font-family:inherit; font-size:14px; color:var(--text); background:#fff;
+  border:1px solid var(--line); border-radius:var(--r-sm); padding:9px 11px; width:100%;
+}
+input:focus,select:focus,textarea:focus{border-color:var(--steel); outline:none; box-shadow:0 0 0 3px rgba(35,43,52,.10)}
+textarea{resize:vertical; min-height:78px}
+.hint{font-size:12px; color:var(--muted-2)}
+.err{color:var(--danger); font-size:12.5px; font-weight:500}
+.row{display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.switch{display:inline-flex; align-items:center; gap:9px; cursor:pointer; font-size:13px; font-weight:600}
+.switch input{position:absolute; opacity:0; width:1px; height:1px}
+.switch .track{width:40px; height:22px; border-radius:20px; background:#c8ced5; position:relative; transition:background .15s; flex:none}
+.switch .track::after{content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; transition:transform .15s}
+.switch input:checked + .track{background:var(--hi-vis)}
+.switch input:checked + .track::after{transform:translateX(18px)}
+.switch input:focus-visible + .track{outline:3px solid var(--hi-vis); outline-offset:2px}
+
+/* Tablas */
+.table-wrap{overflow-x:auto; -webkit-overflow-scrolling:touch}
+table{width:100%; border-collapse:collapse; font-size:13px}
+th,td{padding:10px 12px; text-align:left; border-bottom:1px solid var(--line-soft); vertical-align:middle}
+th{
+  font-family:var(--display); font-size:12.5px; text-transform:uppercase; letter-spacing:.07em;
+  color:#46505a; background:#f6f7f8; position:sticky; top:0; white-space:nowrap;
+}
+tbody tr:hover{background:#fafbfc}
+td.num{font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap}
+td.acciones{white-space:nowrap; text-align:right}
+.buscador{position:relative; min-width:200px; flex:1; max-width:320px}
+.buscador svg{position:absolute; left:10px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--muted-2)}
+.buscador input{padding-left:32px}
+.empty{padding:34px 20px; text-align:center; color:var(--muted)}
+.empty h4{font-family:var(--display); font-size:17px; text-transform:uppercase; letter-spacing:.05em; margin:0 0 6px; color:#46505a}
+
+/* Tarjetas de tarea (montacarguista y acomodador) */
+.tareas{display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.tarea{padding:14px; display:flex; flex-direction:column; gap:10px}
+.tarea .top{display:flex; align-items:flex-start; gap:10px}
+.tarea .ubic{font-family:var(--display); font-size:22px; text-transform:uppercase; letter-spacing:.03em; line-height:1}
+.tarea .zona{font-size:11.5px; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); margin-top:3px}
+.tarea .qué{font-weight:600}
+.tarea .desc{color:var(--muted); font-size:13px}
+.tarea .meta{display:flex; flex-wrap:wrap; gap:10px; font-size:12px; color:var(--muted); font-family:var(--mono)}
+.tarea .acts{display:flex; gap:8px; margin-top:auto; padding-top:4px}
+.tarea.urge{border-color:#e6cf74}
+.stepper{display:flex; gap:4px; align-items:center; margin-top:2px}
+.stepper span{height:5px; flex:1; border-radius:3px; background:var(--line)}
+.stepper span.on{background:repeating-linear-gradient(115deg,var(--hi-vis) 0 8px,var(--hi-vis-dark) 8px 16px)}
+
+/* Modal */
+.modal-bg{
+  position:fixed; inset:0; background:rgba(23,27,32,.55); z-index:60;
+  display:flex; align-items:flex-start; justify-content:center; padding:24px 16px; overflow-y:auto;
+}
+.modal{background:var(--card); border-radius:var(--r); width:100%; max-width:560px; box-shadow:0 24px 60px rgba(0,0,0,.28); overflow:hidden}
+.modal header{display:flex; align-items:center; gap:12px; padding:15px 18px; border-bottom:1px solid var(--line-soft)}
+.modal header h3{margin-right:auto}
+.modal .cuerpo{padding:18px}
+.modal footer{display:flex; justify-content:flex-end; gap:9px; padding:14px 18px; background:#f8f9fa; border-top:1px solid var(--line-soft)}
+
+/* Avisos */
+.toasts{position:fixed; right:16px; bottom:16px; z-index:80; display:flex; flex-direction:column; gap:9px; max-width:min(380px,calc(100vw - 32px))}
+.toast{
+  background:var(--carbon); color:#f2f4f6; border-radius:var(--r-sm); padding:11px 13px;
+  display:flex; gap:10px; align-items:flex-start; font-size:13px; box-shadow:0 10px 26px rgba(0,0,0,.25);
+  animation:entra .18s ease-out;
+}
+.toast svg{width:17px; height:17px; flex:none; margin-top:1px}
+.toast.ok svg{color:#7fd6a2} .toast.mal svg{color:#ff9d95} .toast.avisa svg{color:var(--hi-vis)}
+.toast button{margin-left:auto; background:none; border:0; color:#9aa3ac; cursor:pointer; font-size:16px; line-height:1; padding:0 2px}
+@keyframes entra{from{opacity:0; transform:translateY(8px)}to{opacity:1; transform:none}}
+
+/* Gráficos */
+.chart{width:100%; height:auto; display:block; overflow:visible}
+.chart text{font-family:var(--body); font-size:10.5px; fill:var(--muted)}
+.chart .val{font-family:var(--mono); font-size:10.5px; fill:#46505a}
+.leyenda{display:flex; flex-wrap:wrap; gap:10px 16px; margin-top:12px; font-size:12px; color:#46505a}
+.leyenda i{width:10px; height:10px; border-radius:2px; display:inline-block; margin-right:6px}
+
+/* ===================================== 4. INICIO DE SESIÓN ===================================== */
+.login{min-height:100vh; display:grid; grid-template-columns:1.05fr .95fr}
+.login .lado{background:var(--carbon); color:#fff; padding:42px; display:flex; flex-direction:column; justify-content:space-between; position:relative; overflow:hidden}
+.login .lado .marca{display:flex; align-items:center; gap:11px}
+.login .lado .marca svg{width:30px; height:30px; color:var(--hi-vis)}
+.login .lado .marca strong{font-family:var(--display); font-size:22px; text-transform:uppercase; letter-spacing:.04em}
+.login .lado h1{font-size:46px; line-height:.98; margin:26px 0 14px; max-width:11ch}
+.login .lado h1 em{font-style:normal; color:var(--hi-vis)}
+.login .lado p{color:#b9c1c9; max-width:38ch; margin:0}
+.login .lado .flujo{margin-top:30px; display:flex; flex-direction:column; gap:9px}
+.login .lado .flujo div{display:flex; align-items:center; gap:11px; font-family:var(--mono); font-size:12px; color:#cfd6dd}
+.login .lado .flujo b{color:var(--hi-vis); font-family:var(--display); font-size:15px; min-width:20px}
+.login .lado .raya{position:absolute; inset:auto 0 0 0}
+.login .forma{display:flex; align-items:center; justify-content:center; padding:34px 24px; background:var(--card)}
+.login .forma .caja{width:100%; max-width:360px}
+.login .forma h2{margin-bottom:4px}
+.login .forma .sub{color:var(--muted); margin:0 0 22px; font-size:13px}
+.login .forma .btn{width:100%; padding:11px}
+.login .aviso{margin-top:16px; padding:11px 13px; background:#fdf7e4; border:1px solid #ecd88f; border-radius:var(--r-sm); font-size:12.5px; color:#5c4a08}
+
+/* ===================================== 5. RESPONSIVO ===================================== */
+@media (max-width:1000px){
+  .login{grid-template-columns:1fr}
+  .login .lado{padding:28px 22px}
+  .login .lado h1{font-size:34px; margin:18px 0 10px}
+  .login .lado .flujo{display:none}
+}
+@media (max-width:860px){
+  .burger{display:inline-flex}
+  .sidebar{
+    position:fixed; z-index:70; left:0; top:0; transform:translateX(-100%);
+    transition:transform .18s ease-out; box-shadow:0 0 40px rgba(0,0,0,.35);
+  }
+  body.menu-abierto .sidebar{transform:none}
+  body.menu-abierto::after{content:""; position:fixed; inset:0; background:rgba(23,27,32,.45); z-index:65}
+  .content{padding:14px}
+  .topbar{padding:10px 14px}
+  h1{font-size:21px}
+  .kpi .num{font-size:23px}
+}
+@media (max-width:520px){
+  .tareas{grid-template-columns:1fr}
+  .card-h{padding:12px}
+  .buscador{max-width:none}
+  .modal footer{flex-direction:column-reverse}
+  .modal footer .btn{width:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms !important; transition-duration:.01ms !important}
+}
+@media print{
+  .sidebar,.topbar,.toasts{display:none}
+  .card{box-shadow:none}
+}
+</style>
+</head>
+<body>
+
+<!-- ===================================== MARCO DE LA APLICACIÓN ===================================== -->
+<div id="pantalla-login" class="login hidden">
+  <div class="lado">
+    <div>
+      <div class="marca">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h9V6H3z"/><path d="M12 12h4l3 5h-7z"/><circle cx="6" cy="19.5" r="1.6"/><circle cx="16" cy="19.5" r="1.6"/><path d="M19 5v7"/></svg>
+        <strong>Control de Montacargas</strong>
+      </div>
+      <h1>Cada pasillo,<em> a tiempo</em></h1>
+      <p>Solicite maniobras, tome tareas de su zona y cierre el ciclo con evidencia de hora a hora.</p>
+      <div class="flujo">
+        <div><b>1</b> Pendiente · el acomodador solicita</div>
+        <div><b>2</b> Aceptada · un montacarguista la toma</div>
+        <div><b>3</b> En proceso · maniobra en piso</div>
+        <div><b>4</b> Finalizada · reporta término</div>
+        <div><b>5</b> Confirmada · el acomodador valida</div>
+      </div>
+    </div>
+    <div class="hazard raya"></div>
+  </div>
+  <div class="forma">
+    <div class="caja">
+      <h2>Iniciar sesión</h2>
+      <p class="sub">Use su número de empleado y su contraseña.</p>
+      <form id="form-login" novalidate>
+        <div class="field">
+          <label for="li-usuario">Número de empleado</label>
+          <input id="li-usuario" class="mono" inputmode="numeric" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="li-password">Contraseña</label>
+          <input id="li-password" type="password" autocomplete="current-password" required>
+        </div>
+        <p id="li-error" class="err hidden" role="alert"></p>
+        <button class="btn btn-primary" type="submit" id="li-btn">Entrar</button>
+      </form>
+      <div id="li-config" class="aviso hidden"></div>
+    </div>
+  </div>
+</div>
+
+<div id="pantalla-app" class="app hidden">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <div class="mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h9V6H3z"/><path d="M12 12h4l3 5h-7z"/><circle cx="6" cy="19.5" r="1.6"/><circle cx="16" cy="19.5" r="1.6"/><path d="M19 5v7"/></svg>
+        <strong>Control de<br>Montacargas</strong>
+      </div>
+      <small>Almacén · Operación</small>
+    </div>
+    <nav class="nav" id="nav" aria-label="Secciones"></nav>
+    <div class="side-foot">
+      <div class="who" id="sf-nombre">—</div>
+      <div class="rol" id="sf-perfil">—</div>
+      <div id="sf-turno" class="hidden" style="margin-top:12px">
+        <label class="switch"><input type="checkbox" id="sw-turno"><span class="track"></span><span>En turno</span></label>
+      </div>
+      <div class="acts">
+        <button class="btn btn-sm" id="btn-salir" type="button">Cerrar sesión</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="burger" id="btn-menu" type="button" aria-label="Abrir menú">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="titles">
+        <h1 id="tb-titulo">Tablero</h1>
+        <p id="tb-sub"></p>
+      </div>
+      <div class="right">
+        <span class="sync" id="tb-sync"></span>
+        <button class="btn btn-sm" id="btn-refrescar" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+          Actualizar
+        </button>
+      </div>
+    </header>
+    <div class="hazard"></div>
+    <main class="content" id="vista" tabindex="-1"></main>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div id="modal-host"></div>
+
+<script>
+"use strict";
+/* ==============================================================================================
+   MÓDULO CONFIG — lo único que debe editar antes de publicar
+   ============================================================================================== */
+const CONFIG = {
+  /* URL /exec de la implementación de Apps Script (Web App).
+     Si vuelve a implementar y cambia la URL, sustitúyala en esta misma línea. */
+  API_URL: 'https://script.google.com/macros/s/AKfycbxhgB5hJczH8xeNC_EbzRSSs37jqfWsnUjzf_FLCdep30VWDH4VJjtpAk_7p1nCVQGe/exec',
+
+  SHEET_ID: '1eP9K19a-4xTBoF-fZNbspa-q80THUVL9TvYnjwNs3CU',
+  SINCRONIZAR_MS: 20000,      // frecuencia de refresco automático de actividades
+  TIEMPO_ESPERA_MS: 25000,    // límite por petición
+
+  ESTADOS: ['Pendiente', 'Aceptada', 'En proceso', 'Finalizada', 'Confirmada', 'Cancelada'],
+  ACTIVIDADES: ['Resurtir ubicación', 'Cambiar ubicaciones', 'Bajar tarimas', 'Reacomodar tarimas', 'Otro'],
+  MONTACARGAS: ['Patín', 'Reach', 'Contrabalanceado'],
+  PERFILES: ['Administrador', 'Acomodador', 'Montacarguista', 'Visor']
+};
+
+/* ==============================================================================================
+   MÓDULO Util — funciones puras: texto, fechas, números y agrupaciones
+   ============================================================================================== */
+const Util = {
+  /** Escapa texto antes de inyectarlo en HTML. */
+  esc(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  },
+
+  /** 'Pendiente' -> 'e-Pendiente'; 'En proceso' -> 'e-En-proceso' */
+  claseEstado(estado) { return 'e-' + String(estado || '').trim().replace(/\s+/g, '-'); },
+
+  /**
+   * Convierte a Date lo que venga del backend. Acepta el formato normal
+   * 'yyyy-MM-dd HH:mm:ss' y también el texto largo que produce Sheets cuando
+   * guardó la celda como valor de fecha ('Thu Jul 30 2026 14:03:22 GMT-0600').
+   */
+  aFecha(sello) {
+    if (!sello) return null;
+    if (sello instanceof Date) return isNaN(sello.getTime()) ? null : sello;
+    const t = String(sello).trim();
+    const iso = /^\d{4}-\d{2}-\d{2}[ T]/.test(t) ? t.replace(' ', 'T') : t;
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? null : d;
+  },
+
+  hora(sello) {
+    const d = Util.aFecha(sello);
+    return d ? String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : '—';
+  },
+
+  fechaHora(sello) {
+    const d = Util.aFecha(sello);
+    if (!d) return '—';
+    return d.toLocaleDateString('es-MX', { day: '2-digit', month: 'short' }) + ' ' + Util.hora(sello);
+  },
+
+  /** Minutos a texto legible: 8.4 -> "8 min", 95 -> "1 h 35 min". */
+  minutos(n) {
+    if (n === null || n === undefined || n === '' || isNaN(n)) return '—';
+    const m = Number(n);
+    if (m < 1) return '<1 min';
+    if (m < 60) return Math.round(m) + ' min';
+    return Math.floor(m / 60) + ' h ' + String(Math.round(m % 60)).padStart(2, '0') + ' min';
+  },
+
+  /** Tiempo transcurrido desde un sello, en texto corto. */
+  desde(sello) {
+    const d = Util.aFecha(sello);
+    if (!d) return '—';
+    return Util.minutos((Date.now() - d.getTime()) / 60000);
+  },
+
+  isoDia(d) {
+    const f = d || new Date();
+    return f.getFullYear() + '-' + String(f.getMonth() + 1).padStart(2, '0') + '-' + String(f.getDate()).padStart(2, '0');
+  },
+
+  /** Límite inferior del periodo pedido ('dia' | 'semana' | 'mes' | 'todo'). */
+  desdePeriodo(periodo) {
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    if (periodo === 'dia') return d;
+    if (periodo === 'semana') { const dia = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dia); return d; }   // lunes
+    if (periodo === 'mes') { d.setDate(1); return d; }
+    return null;
+  },
+
+  promedio(nums) {
+    const v = nums.filter(n => typeof n === 'number' && !isNaN(n));
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  },
+
+  /** Agrupa y cuenta: devuelve [{etiqueta, valor}] ordenado de mayor a menor. */
+  conteo(lista, fn, ordenar = true) {
+    const mapa = new Map();
+    lista.forEach(x => {
+      const k = (fn(x) || '(sin dato)').toString();
+      mapa.set(k, (mapa.get(k) || 0) + 1);
+    });
+    const salida = [...mapa].map(([etiqueta, valor]) => ({ etiqueta, valor }));
+    return ordenar ? salida.sort((a, b) => b.valor - a.valor) : salida;
+  },
+
+  unicos(lista) { return [...new Set(lista.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')); },
+
+  retardo(fn, ms = 220) {
+    let t; return function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); };
+  },
+
+  /** <option> para selects, con valor seleccionado. */
+  opciones(lista, sel, placeholder) {
+    const inicio = placeholder ? `<option value="">${Util.esc(placeholder)}</option>` : '';
+    return inicio + lista.map(o => {
+      const v = typeof o === 'string' ? o : o.valor;
+      const t = typeof o === 'string' ? o : o.texto;
+      return `<option value="${Util.esc(v)}"${v === sel ? ' selected' : ''}>${Util.esc(t)}</option>`;
+    }).join('');
+  }
+};
+
+/* ==============================================================================================
+   MÓDULO Guardado — almacenamiento local con respaldo en memoria
+   (algunos navegadores y visores embebidos bloquean localStorage; nunca debe romper la app)
+   ============================================================================================== */
+const Guardado = (() => {
+  const memoria = {};
+  let disponible = true;
+  try { localStorage.setItem('__prueba', '1'); localStorage.removeItem('__prueba'); } catch (e) { disponible = false; }
+  return {
+    leer(k) { try { return disponible ? localStorage.getItem(k) : memoria[k] || null; } catch (e) { return memoria[k] || null; } },
+    escribir(k, v) { memoria[k] = v; try { if (disponible) localStorage.setItem(k, v); } catch (e) { } },
+    borrar(k) { delete memoria[k]; try { if (disponible) localStorage.removeItem(k); } catch (e) { } }
+  };
+})();
+
+/* ==============================================================================================
+   MÓDULO API — transporte hacia la Web App de Apps Script
+   Primero POST con text/plain (evita el preflight CORS que Apps Script no responde).
+   Si la red o el navegador lo impiden, cae a JSONP por GET.
+   ============================================================================================== */
+const API = (() => {
+  let seq = 0;
+
+  function url() {
+    const u = CONFIG.API_URL || Guardado.leer('api_url') || '';
+    return u.trim();
+  }
+
+  function jsonp(cuerpo) {
+    return new Promise((resolve, reject) => {
+      const nombre = '__cb' + (++seq) + '_' + Date.now();
+      const s = document.createElement('script');
+      const limpiar = () => { delete window[nombre]; s.remove(); clearTimeout(reloj); };
+      const reloj = setTimeout(() => { limpiar(); reject(new Error('El servidor no respondió a tiempo.')); }, CONFIG.TIEMPO_ESPERA_MS);
+      window[nombre] = res => { limpiar(); resolve(res); };
+      s.onerror = () => { limpiar(); reject(new Error('No se pudo contactar la Web App. Revise la URL y que el acceso sea "Cualquier persona".')); };
+      s.src = url() + '?accion=' + encodeURIComponent(cuerpo.accion) +
+        '&callback=' + nombre + '&payload=' + encodeURIComponent(JSON.stringify(cuerpo));
+      document.body.appendChild(s);
+    });
+  }
+
+  async function post(cuerpo) {
+    const ctrl = new AbortController();
+    const reloj = setTimeout(() => ctrl.abort(), CONFIG.TIEMPO_ESPERA_MS);
+    try {
+      const r = await fetch(url(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(cuerpo),
+        redirect: 'follow',
+        signal: ctrl.signal
+      });
+      if (!r.ok) throw new Error('El servidor respondió ' + r.status + '.');
+      return JSON.parse(await r.text());
+    } finally { clearTimeout(reloj); }
+  }
+
+  return {
+    configurada() { return !!url(); },
+
+    /** Ejecuta una acción del backend. Resuelve con data o lanza Error con mensaje para el usuario. */
+    async call(accion, datos = {}) {
+      if (!url()) throw new Error('Falta configurar la URL de la Web App de Google Apps Script.');
+      const cuerpo = Object.assign({ accion, token: Store.token || '' }, datos);
+      let res;
+      try {
+        res = await post(cuerpo);
+      } catch (e) {
+        res = await jsonp(cuerpo);           // respaldo cuando el POST no es posible
+      }
+      if (!res || typeof res !== 'object') throw new Error('Respuesta inesperada del servidor.');
+      if (res.ok === false) {
+        if (res.sesion === 'expirada') { App.sesionExpirada(res.error); }
+        throw new Error(res.error || 'No se pudo completar la operación.');
+      }
+      return res.data;
+    }
+  };
+})();
+
+/* ==============================================================================================
+   MÓDULO Store — estado en memoria de la sesión activa
+   ============================================================================================== */
+const Store = {
+  token: Guardado.leer('token') || '',
+  usuario: null,
+  zonas: [],
+  pasillos: [],
+  montacarguistas: [],
+  actividades: [],
+  vista: 'tablero',
+  ultimaSync: null,
+  idsVistos: new Set(),
+
+  abrirSesion(token, usuario) {
+    Store.token = token; Store.usuario = usuario;
+    Guardado.escribir('token', token);
+  },
+  cerrarSesion() {
+    Store.token = ''; Store.usuario = null; Store.actividades = []; Store.idsVistos = new Set();
+    Guardado.borrar('token');
+  },
+  es(...perfiles) { return !!Store.usuario && perfiles.indexOf(Store.usuario.perfil) !== -1; },
+
+  /** Pasillos de una zona (o todos si no se indica). */
+  pasillosDe(zona) {
+    return Store.pasillos.filter(p => !zona || p.zona === zona).map(p => p.pasillo);
+  },
+  zonaDePasillo(pasillo) {
+    const p = Store.pasillos.find(x => x.pasillo === pasillo);
+    return p ? p.zona : '';
+  },
+  disponiblesEn(zona) {
+    return Store.montacarguistas.filter(m => m.activo && m.zona === zona);
+  }
+};
+
+/* ==============================================================================================
+   MÓDULO UI — iconos, avisos, modal y tabla con búsqueda
+   ============================================================================================== */
+const UI = (() => {
+  const P = {
+    tablero: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM13 8h8V3h-8zM3 21h8v-5H3z"/>',
+    solicitud: '<path d="M12 5v14M5 12h14"/>',
+    tareas: '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
+    historial: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>',
+    usuarios: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/>',
+    zonas: '<path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
+    pasillos: '<path d="M4 4v16M20 4v16M9 4v16M15 4v16"/>',
+    lista: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    buscar: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    ok: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+    mal: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>',
+    avisa: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+    editar: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    borrar: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+    play: '<path d="M6 4l14 8-14 8z"/>',
+    bandera: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V4s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22V4"/>',
+    reloj: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5l3 1.5"/>',
+    x: '<path d="M18 6L6 18M6 6l12 12"/>'
+  };
+
+  function icono(n, tam = 18) {
+    return `<svg viewBox="0 0 24 24" width="${tam}" height="${tam}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${P[n] || ''}</svg>`;
+  }
+
+  /** Aviso flotante. tipo: ok | mal | avisa */
+  function aviso(mensaje, tipo = 'ok', ms = 5200) {
+    const host = document.getElementById('toasts');
+    const el = document.createElement('div');
+    el.className = 'toast ' + tipo;
+    el.innerHTML = `${icono(tipo === 'ok' ? 'ok' : tipo === 'mal' ? 'mal' : 'avisa')}<div>${Util.esc(mensaje)}</div><button aria-label="Cerrar">&times;</button>`;
+    el.querySelector('button').onclick = () => el.remove();
+    host.appendChild(el);
+    if (ms) setTimeout(() => el.remove(), ms);
+  }
+
+  /**
+   * Modal reutilizable.
+   * opciones: {titulo, html, aceptar, cancelar, onAceptar(modal) -> Promise|bool, ancho}
+   * onAceptar puede devolver false para dejar el modal abierto (por ejemplo si la validación falla).
+   */
+  function modal(op) {
+    const host = document.getElementById('modal-host');
+    const fondo = document.createElement('div');
+    fondo.className = 'modal-bg';
+    fondo.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true" aria-label="${Util.esc(op.titulo || '')}"${op.ancho ? ` style="max-width:${op.ancho}"` : ''}>
+        <header><h3>${Util.esc(op.titulo || '')}</h3>
+          <button class="btn btn-ghost btn-sm" data-cerrar aria-label="Cerrar">${icono('x', 16)}</button></header>
+        <div class="cuerpo">${op.html || ''}</div>
+        <footer>
+          <button class="btn" data-cerrar>${Util.esc(op.cancelar || 'Cancelar')}</button>
+          ${op.aceptar === null ? '' : `<button class="btn btn-primary" data-ok>${Util.esc(op.aceptar || 'Guardar')}</button>`}
+        </footer>
+      </div>`;
+    host.appendChild(fondo);
+
+    const api = {
+      raiz: fondo,
+      $(sel) { return fondo.querySelector(sel); },
+      valor(sel) { const e = fondo.querySelector(sel); return e ? e.value.trim() : ''; },
+      error(msg) {
+        let e = fondo.querySelector('[data-error]');
+        if (!e) { e = document.createElement('p'); e.className = 'err'; e.setAttribute('data-error', ''); fondo.querySelector('.cuerpo').appendChild(e); }
+        e.textContent = msg || '';
+      },
+      cerrar() { document.removeEventListener('keydown', esc); fondo.remove(); }
+    };
+    const esc = ev => { if (ev.key === 'Escape') api.cerrar(); };
+    document.addEventListener('keydown', esc);
+
+    fondo.querySelectorAll('[data-cerrar]').forEach(b => b.onclick = api.cerrar);
+    fondo.addEventListener('click', ev => { if (ev.target === fondo) api.cerrar(); });
+
+    const ok = fondo.querySelector('[data-ok]');
+    if (ok) {
+      ok.onclick = async () => {
+        ok.disabled = true;
+        try {
+          const r = op.onAceptar ? await op.onAceptar(api) : true;
+          if (r !== false) api.cerrar();
+        } catch (e) { api.error(e.message); } finally { ok.disabled = false; }
+      };
+    }
+    const primero = fondo.querySelector('input,select,textarea,[data-ok]');
+    if (primero) primero.focus();
+    return api;
+  }
+
+  /** Confirmación breve. Devuelve Promise<boolean>. */
+  function confirmar(titulo, texto, aceptar = 'Confirmar') {
+    return new Promise(res => {
+      let decidido = false;
+      const m = modal({
+        titulo, html: `<p style="margin:0">${Util.esc(texto)}</p>`, aceptar,
+        onAceptar: () => { decidido = true; res(true); return true; }
+      });
+      const cerrarOriginal = m.cerrar;
+      m.cerrar = () => { cerrarOriginal(); if (!decidido) res(false); };
+      m.raiz.querySelectorAll('[data-cerrar]').forEach(b => b.onclick = m.cerrar);
+    });
+  }
+
+  function chip(estado) {
+    return `<span class="chip ${Util.claseEstado(estado)}">${Util.esc(estado)}</span>`;
+  }
+
+  /**
+   * Tabla con búsqueda y paginación progresiva.
+   * config: {columnas:[{t, k?, cls?, render?}], datos, buscador, titulo, acciones, vacio:{titulo,texto}, paso}
+   */
+  function tabla(config) {
+    const paso = config.paso || 25;
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-h">
+        <h3>${Util.esc(config.titulo || '')}</h3>
+        ${config.buscador === false ? '' : `<div class="buscador">${icono('buscar', 16)}
+          <input type="search" placeholder="Buscar…" aria-label="Buscar en la tabla"></div>`}
+        <div class="acciones-tabla"></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr>${config.columnas.map(c => `<th${c.cls ? ` class="${c.cls}"` : ''}>${Util.esc(c.t)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+      <div class="card-b hidden" data-mas style="text-align:center; border-top:1px solid var(--line-soft)"></div>`;
+
+    if (config.acciones) card.querySelector('.acciones-tabla').appendChild(config.acciones);
+
+    const tbody = card.querySelector('tbody');
+    const pieMas = card.querySelector('[data-mas]');
+    let limite = paso, filtro = '';
+
+    function visibles() {
+      if (!filtro) return config.datos;
+      const q = filtro.toLowerCase();
+      return config.datos.filter(d => Object.keys(d).some(k => String(d[k] === null ? '' : d[k]).toLowerCase().includes(q)));
+    }
+
+    function pinta() {
+      const datos = visibles();
+      const trozo = datos.slice(0, limite);
+      if (!trozo.length) {
+        tbody.innerHTML = `<tr><td colspan="${config.columnas.length}">
+          <div class="empty"><h4>${Util.esc((config.vacio && config.vacio.titulo) || 'Sin resultados')}</h4>
+          <p style="margin:0">${Util.esc((config.vacio && config.vacio.texto) || 'Ajuste la búsqueda o los filtros.')}</p></div></td></tr>`;
+      } else {
+        tbody.innerHTML = trozo.map(fila => '<tr>' + config.columnas.map(c => {
+          const contenido = c.render ? c.render(fila) : Util.esc(fila[c.k]);
+          return `<td${c.cls ? ` class="${c.cls}"` : ''}>${contenido}</td>`;
+        }).join('') + '</tr>').join('');
+      }
+      if (datos.length > limite) {
+        pieMas.classList.remove('hidden');
+        pieMas.innerHTML = `<button class="btn btn-sm">Mostrar más (${datos.length - limite} restantes)</button>`;
+        pieMas.querySelector('button').onclick = () => { limite += paso; pinta(); };
+      } else {
+        pieMas.classList.add('hidden'); pieMas.innerHTML = '';
+      }
+    }
+
+    const busca = card.querySelector('input[type="search"]');
+    if (busca) busca.addEventListener('input', Util.retardo(e => { filtro = e.target.value.trim(); limite = paso; pinta(); }));
+    pinta();
+    return card;
+  }
+
+  return { icono, aviso, modal, confirmar, chip, tabla };
+})();
+
+/* ==============================================================================================
+   MÓDULO Graf — gráficos SVG escritos a mano (barras, líneas y pastel), sin librerías
+   ============================================================================================== */
+const Graf = (() => {
+  const PALETA = ['#2f3945', '#4d6070', '#6d8494', '#93a6b3', '#b7c4cd', '#f2c318', '#8a6f00', '#146b5c'];
+  const esc = Util.esc;
+
+  function vacio(alto = 180) {
+    return `<div class="empty" style="padding:${alto / 4}px 10px"><h4>Sin datos</h4>
+      <p style="margin:0">No hay actividades en el periodo seleccionado.</p></div>`;
+  }
+
+  /** Barras verticales. datos: [{etiqueta, valor}] */
+  function barras(datos, op = {}) {
+    if (!datos.length) return vacio();
+    const W = 620, H = op.alto || 240, ml = 38, mr = 10, mt = 16, mb = 46;
+    const max = Math.max(...datos.map(d => d.valor), 1);
+    const ancho = (W - ml - mr) / datos.length;
+    const barra = Math.min(ancho * 0.62, 52);
+    const y = v => H - mb - (v / max) * (H - mt - mb);
+
+    let g = '';
+    for (let i = 0; i <= 4; i++) {                       // rejilla horizontal
+      const v = (max / 4) * i;
+      g += `<line x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}" stroke="#e8ebee"/>
+            <text x="${ml - 6}" y="${y(v) + 3.5}" text-anchor="end" class="val">${Math.round(v)}</text>`;
+    }
+    datos.forEach((d, i) => {
+      const cx = ml + ancho * i + ancho / 2;
+      const color = op.destacarMax && d.valor === max ? 'var(--hi-vis)' : (op.color || PALETA[1]);
+      const et = d.etiqueta.length > 11 ? d.etiqueta.slice(0, 10) + '…' : d.etiqueta;
+      g += `<rect x="${cx - barra / 2}" y="${y(d.valor)}" width="${barra}" height="${Math.max(H - mb - y(d.valor), 1)}"
+              rx="3" fill="${color}"><title>${esc(d.etiqueta)}: ${d.valor}</title></rect>
+            <text x="${cx}" y="${y(d.valor) - 5}" text-anchor="middle" class="val">${d.valor}</text>
+            <text x="${cx}" y="${H - mb + 16}" text-anchor="middle" transform="rotate(${datos.length > 7 ? -22 : 0} ${cx} ${H - mb + 16})">${esc(et)}</text>`;
+    });
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de barras">
+      ${g}<line x1="${ml}" x2="${W - mr}" y1="${H - mb}" y2="${H - mb}" stroke="#c9cfd6"/></svg>`;
+  }
+
+  /** Línea con área. datos: [{etiqueta, valor}] en orden cronológico. */
+  function lineas(datos, op = {}) {
+    if (!datos.length) return vacio();
+    const W = 620, H = op.alto || 230, ml = 38, mr = 12, mt = 16, mb = 34;
+    const max = Math.max(...datos.map(d => d.valor), 1);
+    const paso = datos.length > 1 ? (W - ml - mr) / (datos.length - 1) : 0;
+    const x = i => ml + paso * i + (datos.length === 1 ? (W - ml - mr) / 2 : 0);
+    const y = v => H - mb - (v / max) * (H - mt - mb);
+
+    let g = '';
+    for (let i = 0; i <= 4; i++) {
+      const v = (max / 4) * i;
+      g += `<line x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}" stroke="#e8ebee"/>
+            <text x="${ml - 6}" y="${y(v) + 3.5}" text-anchor="end" class="val">${Math.round(v)}</text>`;
+    }
+    const pts = datos.map((d, i) => `${x(i)},${y(d.valor)}`).join(' ');
+    g += `<polygon points="${ml},${H - mb} ${pts} ${x(datos.length - 1)},${H - mb}" fill="rgba(47,57,69,.10)"/>
+          <polyline points="${pts}" fill="none" stroke="${op.color || PALETA[0]}" stroke-width="2.2" stroke-linejoin="round"/>`;
+    datos.forEach((d, i) => {
+      g += `<circle cx="${x(i)}" cy="${y(d.valor)}" r="3.4" fill="#fff" stroke="${op.color || PALETA[0]}" stroke-width="2">
+              <title>${esc(d.etiqueta)}: ${d.valor}</title></circle>`;
+      const salta = datos.length > 12 && i % 2 === 1;
+      if (!salta) g += `<text x="${x(i)}" y="${H - mb + 15}" text-anchor="middle">${esc(d.etiqueta)}</text>`;
+    });
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de líneas">
+      ${g}<line x1="${ml}" x2="${W - mr}" y1="${H - mb}" y2="${H - mb}" stroke="#c9cfd6"/></svg>`;
+  }
+
+  /** Dona con leyenda. datos: [{etiqueta, valor}] */
+  function pastel(datos) {
+    const total = datos.reduce((a, b) => a + b.valor, 0);
+    if (!total) return vacio();
+    const R = 78, r = 46, cx = 100, cy = 100;
+    let ang = -Math.PI / 2, g = '';
+    datos.forEach((d, i) => {
+      const parte = (d.valor / total) * Math.PI * 2;
+      const fin = ang + parte;
+      const color = PALETA[i % PALETA.length];
+      if (datos.length === 1) {
+        g += `<circle cx="${cx}" cy="${cy}" r="${(R + r) / 2}" fill="none" stroke="${color}" stroke-width="${R - r}"/>`;
+      } else {
+        const p = (rad, a) => [cx + rad * Math.cos(a), cy + rad * Math.sin(a)];
+        const [x1, y1] = p(R, ang), [x2, y2] = p(R, fin), [x3, y3] = p(r, fin), [x4, y4] = p(r, ang);
+        const largo = parte > Math.PI ? 1 : 0;
+        g += `<path d="M${x1} ${y1} A${R} ${R} 0 ${largo} 1 ${x2} ${y2} L${x3} ${y3} A${r} ${r} 0 ${largo} 0 ${x4} ${y4} Z"
+                fill="${color}"><title>${esc(d.etiqueta)}: ${d.valor} (${Math.round(d.valor / total * 100)}%)</title></path>`;
+      }
+      ang = fin;
+    });
+    g += `<text x="${cx}" y="${cy - 2}" text-anchor="middle" class="val" style="font-size:22px; fill:var(--text)">${total}</text>
+          <text x="${cx}" y="${cy + 14}" text-anchor="middle">total</text>`;
+    const leyenda = datos.map((d, i) =>
+      `<span><i style="background:${PALETA[i % PALETA.length]}"></i>${esc(d.etiqueta)} · <b class="mono">${d.valor}</b></span>`).join('');
+    return `<svg class="chart" viewBox="0 0 200 200" style="max-height:220px; margin:auto" role="img" aria-label="Gráfico de pastel">${g}</svg>
+      <div class="leyenda">${leyenda}</div>`;
+  }
+
+  return { barras, lineas, pastel };
+})();
+</script>
+
+<script>
+"use strict";
+/* ==============================================================================================
+   MÓDULO Vistas — una función por pantalla. Todas reciben el contenedor y lo llenan.
+   Los datos siempre salen de Store; las acciones siempre pasan por API y terminan en App.recargar().
+   ============================================================================================== */
+
+/* ---------------------------------- Ayudas compartidas entre vistas ---------------------------------- */
+const Filtro = {
+  /* Filtros del tablero y de la bitácora; se conservan mientras dure la sesión. */
+  estado: { periodo: 'semana', zona: '', montacarguista: '', actividad: '' },
+
+  /** Aplica los filtros vigentes a una lista de actividades. */
+  aplicar(lista) {
+    const f = Filtro.estado;
+    const desde = Util.desdePeriodo(f.periodo);
+    return lista.filter(a => {
+      if (desde) { const d = Util.aFecha(a.horaSolicitud); if (!d || d < desde) return false; }
+      if (f.zona && a.zona !== f.zona) return false;
+      if (f.montacarguista && a.montacarguista !== f.montacarguista) return false;
+      if (f.actividad && a.actividad !== f.actividad) return false;
+      return true;
+    });
+  },
+
+  /** Barra de filtros reutilizable; llama a onCambio() tras cada cambio. */
+  barra(onCambio, mostrar = ['periodo', 'zona', 'montacarguista', 'actividad']) {
+    const f = Filtro.estado;
+    const cont = document.createElement('div');
+    cont.className = 'card';
+    const campos = {
+      periodo: `<div class="field"><label for="f-periodo">Periodo</label><select id="f-periodo">
+          ${Util.opciones([{ valor: 'dia', texto: 'Hoy' }, { valor: 'semana', texto: 'Esta semana' }, { valor: 'mes', texto: 'Este mes' }, { valor: 'todo', texto: 'Todo el histórico' }], f.periodo)}
+        </select></div>`,
+      zona: `<div class="field"><label for="f-zona">Zona</label><select id="f-zona">
+          ${Util.opciones(Store.zonas.map(z => z.zona), f.zona, 'Todas las zonas')}</select></div>`,
+      montacarguista: `<div class="field"><label for="f-monta">Montacarguista</label><select id="f-monta">
+          ${Util.opciones(Store.montacarguistas.map(m => ({ valor: m.numero, texto: m.nombre + ' · ' + m.zona })), f.montacarguista, 'Todos')}</select></div>`,
+      actividad: `<div class="field"><label for="f-act">Tipo de actividad</label><select id="f-act">
+          ${Util.opciones(CONFIG.ACTIVIDADES, f.actividad, 'Todos los tipos')}</select></div>`
+    };
+    cont.innerHTML = `<div class="card-b"><div class="row" style="margin-bottom:0">
+      ${mostrar.map(k => campos[k]).join('')}</div></div>`;
+
+    const enlaza = (sel, prop) => {
+      const el = cont.querySelector(sel);
+      if (el) el.onchange = () => { f[prop] = el.value; onCambio(); };
+    };
+    enlaza('#f-periodo', 'periodo'); enlaza('#f-zona', 'zona');
+    enlaza('#f-monta', 'montacarguista'); enlaza('#f-act', 'actividad');
+    return cont;
+  }
+};
+
+/** Tarjeta de indicador. */
+function kpi(etiqueta, valor, sub, acento) {
+  return `<section class="card kpi${acento ? ' acento' : ''}">
+    <span class="lbl">${Util.esc(etiqueta)}</span>
+    <span class="num">${Util.esc(valor)}</span>
+    ${sub ? `<span class="sub">${Util.esc(sub)}</span>` : ''}</section>`;
+}
+
+/** Avance visual del flujo de una actividad (5 pasos). */
+function stepper(estado) {
+  const orden = ['Pendiente', 'Aceptada', 'En proceso', 'Finalizada', 'Confirmada'];
+  const i = orden.indexOf(estado);
+  return `<div class="stepper" aria-hidden="true">${orden.map((_, k) => `<span class="${k <= i ? 'on' : ''}"></span>`).join('')}</div>`;
+}
+
+/** Tarjeta de actividad con acciones según el perfil. */
+function tarjetaTarea(a, botones) {
+  return `<article class="card tarea${a.estado === 'Pendiente' ? ' urge' : ''}" data-id="${Util.esc(a.id)}">
+    <div class="top">
+      <div>
+        <div class="ubic">${Util.esc(a.pasillo)}</div>
+        <div class="zona">${Util.esc(a.zona)}</div>
+      </div>
+      <div style="margin-left:auto">${UI.chip(a.estado)}</div>
+    </div>
+    ${stepper(a.estado)}
+    <div>
+      <div class="qué">${Util.esc(a.actividad)}</div>
+      ${a.descripcion ? `<div class="desc">${Util.esc(a.descripcion)}</div>` : ''}
+    </div>
+    <div class="meta">
+      <span>Solicitó ${Util.esc(a.solicitanteNombre || a.solicitante)}</span>
+      <span>${Util.hora(a.horaSolicitud)}</span>
+      ${a.estado === 'Pendiente' ? `<span>espera ${Util.desde(a.horaSolicitud)}</span>` : ''}
+      ${a.montacarguistaNombre ? `<span>${Util.esc(a.montacarguistaNombre)}</span>` : ''}
+    </div>
+    <div class="acts">${botones || ''}</div>
+  </article>`;
+}
+
+/** Ejecuta una acción del backend con manejo uniforme de errores y refresco. */
+async function accion(nombre, datos, exito) {
+  try {
+    const r = await API.call(nombre, datos);
+    if (exito) UI.aviso(typeof exito === 'function' ? exito(r) : exito, 'ok');
+    await App.recargar();
+    return r;
+  } catch (e) {
+    UI.aviso(e.message, 'mal', 8000);
+    throw e;
+  }
+}
+
+/* ==================================== VISTA · TABLERO ==================================== */
+function vistaTablero(host) {
+  host.innerHTML = '';
+  host.appendChild(Filtro.barra(() => vistaTablero(host)));
+
+  const datos = Filtro.aplicar(Store.actividades);
+  const terminadas = datos.filter(a => a.estado === 'Finalizada' || a.estado === 'Confirmada');
+  const pendientes = datos.filter(a => a.estado === 'Pendiente');
+  const enCurso = datos.filter(a => a.estado === 'Aceptada' || a.estado === 'En proceso');
+  const confirmadas = datos.filter(a => a.estado === 'Confirmada');
+  const atencion = Util.promedio(datos.map(a => a.tiempoAtencion));
+  const ejecucion = Util.promedio(datos.map(a => a.tiempoEjecucion));
+
+  const indicadores = document.createElement('div');
+  indicadores.className = 'grid g-3';
+  indicadores.innerHTML =
+    kpi('Solicitudes realizadas', datos.length, 'En el periodo filtrado') +
+    kpi('Actividades terminadas', terminadas.length, confirmadas.length + ' ya confirmadas') +
+    kpi('Pendientes', pendientes.length, pendientes.length ? 'La más antigua espera ' + Util.desde(pendientes[0].horaSolicitud) : 'Sin cola', pendientes.length > 0) +
+    kpi('En curso', enCurso.length, 'Aceptadas o en proceso') +
+    kpi('Tiempo promedio de atención', Util.minutos(atencion), 'De la solicitud a la aceptación') +
+    kpi('Tiempo promedio de ejecución', Util.minutos(ejecucion), 'Del inicio al término');
+  host.appendChild(indicadores);
+
+  /* Actividades por hora del día (línea) */
+  const porHora = Array.from({ length: 24 }, (_, h) => ({ etiqueta: String(h).padStart(2, '0'), valor: 0 }));
+  datos.forEach(a => { const d = Util.aFecha(a.horaSolicitud); if (d) porHora[d.getHours()].valor++; });
+  const hMin = porHora.findIndex(x => x.valor > 0);
+  const hMax = 23 - [...porHora].reverse().findIndex(x => x.valor > 0);
+  const rangoHoras = hMin === -1 ? porHora.slice(6, 22) : porHora.slice(Math.max(0, hMin - 1), Math.min(24, hMax + 2));
+
+  /* Tendencia por día (línea) */
+  const porDia = [];
+  const mapaDia = new Map();
+  datos.forEach(a => { if (a.fecha) mapaDia.set(a.fecha, (mapaDia.get(a.fecha) || 0) + 1); });
+  [...mapaDia.keys()].sort().slice(-14).forEach(f => porDia.push({ etiqueta: f.slice(5).replace('-', '/'), valor: mapaDia.get(f) }));
+
+  const fila1 = document.createElement('div');
+  fila1.className = 'grid g-2';
+  fila1.innerHTML = `
+    <section class="card"><div class="card-h"><h3>Actividades por hora</h3><span class="sync">solicitudes registradas</span></div>
+      <div class="card-b">${Graf.lineas(rangoHoras)}</div></section>
+    <section class="card"><div class="card-h"><h3>Tendencia por día</h3><span class="sync">últimos 14 días con movimiento</span></div>
+      <div class="card-b">${Graf.lineas(porDia)}</div></section>`;
+  host.appendChild(fila1);
+
+  const fila2 = document.createElement('div');
+  fila2.className = 'grid g-2';
+  fila2.innerHTML = `
+    <section class="card"><div class="card-h"><h3>Actividades por montacarguista</h3></div>
+      <div class="card-b">${Graf.barras(Util.conteo(datos.filter(a => a.montacarguista), a => a.montacarguistaNombre || a.montacarguista), { destacarMax: true })}</div></section>
+    <section class="card"><div class="card-h"><h3>Actividades por zona</h3></div>
+      <div class="card-b">${Graf.barras(Util.conteo(datos, a => a.zona))}</div></section>
+    <section class="card"><div class="card-h"><h3>Actividades por tipo</h3></div>
+      <div class="card-b">${Graf.pastel(Util.conteo(datos, a => a.actividad))}</div></section>
+    <section class="card"><div class="card-h"><h3>Distribución por estado</h3></div>
+      <div class="card-b">${Graf.pastel(Util.conteo(datos, a => a.estado))}</div></section>`;
+  host.appendChild(fila2);
+
+  /* Disponibilidad de personal en piso */
+  const disponibles = Store.montacarguistas.filter(m => m.activo);
+  const piso = document.createElement('section');
+  piso.className = 'card';
+  piso.innerHTML = `<div class="card-h"><h3>Personal en piso</h3>
+      <span class="sync">${disponibles.length} de ${Store.montacarguistas.length} en turno</span></div>
+    <div class="card-b">${Store.montacarguistas.length ? `<div class="row">${Store.zonas.map(z => {
+      const enZona = Store.montacarguistas.filter(m => m.zona === z.zona);
+      const act = enZona.filter(m => m.activo);
+      const cola = Store.actividades.filter(a => a.zona === z.zona && a.estado === 'Pendiente').length;
+      return `<div><span class="tag">${Util.esc(z.zona)}</span>
+        <div class="mono" style="font-size:19px; margin-top:6px">${act.length}/${enZona.length}</div>
+        <div class="hint">${cola ? cola + ' pendiente(s) en cola' : 'sin cola'}</div></div>`;
+    }).join('')}</div>` : '<div class="empty"><h4>Sin montacarguistas registrados</h4><p style="margin:0">Dé de alta al personal en Usuarios.</p></div>'}</div>`;
+  host.appendChild(piso);
+}
+
+/* ==================================== VISTA · SOLICITAR ==================================== */
+function vistaSolicitar(host) {
+  const pasillosPorZona = Store.zonas.map(z => ({
+    zona: z.zona,
+    pasillos: Store.pasillosDe(z.zona)
+  })).filter(g => g.pasillos.length);
+
+  host.innerHTML = `
+    <div class="grid g-2">
+      <section class="card">
+        <div class="card-h"><h3>Nueva solicitud de montacargas</h3></div>
+        <div class="card-b">
+          ${pasillosPorZona.length ? `
+          <form id="f-sol" novalidate>
+            <div class="field">
+              <label for="s-pasillo">Pasillo</label>
+              <select id="s-pasillo" required>
+                <option value="">Seleccione el pasillo…</option>
+                ${pasillosPorZona.map(g => `<optgroup label="${Util.esc(g.zona)}">
+                  ${g.pasillos.map(p => `<option value="${Util.esc(p)}">${Util.esc(p)}</option>`).join('')}</optgroup>`).join('')}
+              </select>
+              <span class="hint" id="s-zona">La zona se toma del pasillo seleccionado.</span>
+            </div>
+            <div class="field">
+              <label for="s-actividad">Tipo de actividad</label>
+              <select id="s-actividad" required>
+                <option value="">Seleccione la actividad…</option>
+                ${Util.opciones(CONFIG.ACTIVIDADES)}
+              </select>
+            </div>
+            <div class="field hidden" id="s-desc-caja">
+              <label for="s-desc">Describa la actividad</label>
+              <textarea id="s-desc" maxlength="400" placeholder="Detalle qué se necesita, ubicación exacta, material…"></textarea>
+            </div>
+            <p id="s-error" class="err hidden" role="alert"></p>
+            <button class="btn btn-primary" type="submit" id="s-btn">Enviar solicitud</button>
+          </form>` : `<div class="empty"><h4>Faltan pasillos</h4>
+            <p style="margin:0">El administrador debe capturar zonas y pasillos antes de poder solicitar maniobras.</p></div>`}
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-h"><h3>Disponibilidad por zona</h3></div>
+        <div class="card-b" id="s-disp"></div>
+      </section>
+    </div>
+    <div id="s-mias"></div>`;
+
+  /* Panel de disponibilidad */
+  const disp = host.querySelector('#s-disp');
+  disp.innerHTML = Store.zonas.length ? Store.zonas.map(z => {
+    const act = Store.disponiblesEn(z.zona);
+    return `<div style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line-soft)">
+      <span class="tag">${Util.esc(z.zona)}</span>
+      <span class="hint" style="margin-left:auto">${act.length ? act.map(m => Util.esc(m.nombre.split(' ')[0]) + ' (' + Util.esc(m.tipoMontacargas) + ')').join(', ') : 'sin montacarguistas en turno'}</span>
+    </div>`;
+  }).join('') : '<p class="hint" style="margin:0">Sin zonas registradas.</p>';
+
+  /* Mis solicitudes recientes */
+  const mias = Store.actividades
+    .filter(a => a.solicitante === Store.usuario.numero || Store.es('Administrador'))
+    .slice().reverse().slice(0, 8);
+  host.querySelector('#s-mias').appendChild(UI.tabla({
+    titulo: 'Mis últimas solicitudes',
+    buscador: false,
+    columnas: [
+      { t: 'Hora', cls: 'num', render: a => Util.hora(a.horaSolicitud) },
+      { t: 'Pasillo', render: a => `<span class="tag">${Util.esc(a.pasillo)}</span>` },
+      { t: 'Actividad', k: 'actividad' },
+      { t: 'Montacarguista', render: a => Util.esc(a.montacarguistaNombre || '—') },
+      { t: 'Estado', render: a => UI.chip(a.estado) }
+    ],
+    datos: mias,
+    vacio: { titulo: 'Todavía no hay solicitudes', texto: 'Cuando registre una maniobra aparecerá aquí.' }
+  }));
+
+  const form = host.querySelector('#f-sol');
+  if (!form) return;
+  const selPasillo = host.querySelector('#s-pasillo');
+  const selAct = host.querySelector('#s-actividad');
+  const cajaDesc = host.querySelector('#s-desc-caja');
+  const err = host.querySelector('#s-error');
+
+  selPasillo.onchange = () => {
+    const zona = Store.zonaDePasillo(selPasillo.value);
+    const libres = Store.disponiblesEn(zona).length;
+    host.querySelector('#s-zona').textContent = zona
+      ? `${zona} · ${libres ? libres + ' montacarguista(s) en turno' : 'sin montacarguistas en turno'}`
+      : 'La zona se toma del pasillo seleccionado.';
+  };
+  selAct.onchange = () => cajaDesc.classList.toggle('hidden', selAct.value !== 'Otro');
+
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    err.classList.add('hidden');
+    const pasillo = selPasillo.value, actividad = selAct.value, descripcion = host.querySelector('#s-desc').value.trim();
+    if (!pasillo) return mostrarError('Seleccione el pasillo.');
+    if (!actividad) return mostrarError('Seleccione el tipo de actividad.');
+    if (actividad === 'Otro' && !descripcion) return mostrarError('Describa la actividad cuando elija "Otro".');
+
+    const btn = host.querySelector('#s-btn');
+    btn.disabled = true; btn.textContent = 'Enviando…';
+    try {
+      const r = await API.call('crearSolicitud', { pasillo, actividad, descripcion });
+      if (r.aviso) {
+        UI.modal({ titulo: 'Solicitud registrada sin personal en zona', aceptar: null, cancelar: 'Entendido',
+          html: `<p style="margin:0 0 10px">${Util.esc(r.aviso)}</p>
+                 <p class="hint" style="margin:0">Folio ${Util.esc(r.id)} · zona ${Util.esc(r.zona)}</p>` });
+      } else {
+        UI.aviso('Solicitud enviada a los montacarguistas de la zona ' + r.zona + '.', 'ok');
+      }
+      await App.recargar();
+    } catch (e) {
+      mostrarError(e.message);
+    } finally { btn.disabled = false; btn.textContent = 'Enviar solicitud'; }
+  };
+
+  function mostrarError(m) { err.textContent = m; err.classList.remove('hidden'); }
+}
+
+/* ============================= VISTA · MIS SOLICITUDES (acomodador) ============================= */
+function vistaMisSolicitudes(host) {
+  host.innerHTML = '';
+  const mias = Store.actividades.filter(a => a.solicitante === Store.usuario.numero);
+  const porConfirmar = mias.filter(a => a.estado === 'Finalizada');
+
+  const bloque = document.createElement('section');
+  bloque.className = 'card';
+  bloque.innerHTML = `<div class="card-h"><h3>Por confirmar</h3>
+      <span class="sync">${porConfirmar.length} actividad(es) terminadas por el montacarguista</span></div>
+    <div class="card-b">${porConfirmar.length
+      ? `<div class="tareas">${porConfirmar.map(a => tarjetaTarea(a,
+          `<button class="btn btn-vis btn-sm" data-conf="${Util.esc(a.id)}">Confirmar cierre</button>`)).join('')}</div>`
+      : `<div class="empty"><h4>Nada por confirmar</h4><p style="margin:0">Cuando un montacarguista reporte término, la actividad aparecerá aquí.</p></div>`}
+    </div>`;
+  host.appendChild(bloque);
+
+  bloque.querySelectorAll('[data-conf]').forEach(b => {
+    b.onclick = () => {
+      const a = mias.find(x => x.id === b.dataset.conf);
+      UI.modal({
+        titulo: 'Confirmar cierre de actividad',
+        aceptar: 'Confirmar cierre',
+        html: `<p style="margin:0 0 12px">Pasillo <b>${Util.esc(a.pasillo)}</b> · ${Util.esc(a.actividad)}<br>
+               <span class="hint">Atendió ${Util.esc(a.montacarguistaNombre || '—')} · terminó ${Util.fechaHora(a.horaFin)}</span></p>
+               <div class="field"><label for="c-com">Comentarios finales (opcional)</label>
+               <textarea id="c-com" maxlength="400" placeholder="¿Quedó completo? ¿Algún detalle a registrar?"></textarea></div>`,
+        onAceptar: async m => { await accion('confirmar', { id: a.id, comentarios: m.valor('#c-com') }, 'Actividad confirmada.'); }
+      });
+    };
+  });
+
+  host.appendChild(UI.tabla({
+    titulo: 'Historial de mis solicitudes',
+    columnas: [
+      { t: 'Folio', k: 'id', cls: 'num' },
+      { t: 'Fecha', cls: 'num', render: a => Util.fechaHora(a.horaSolicitud) },
+      { t: 'Zona', k: 'zona' },
+      { t: 'Pasillo', render: a => `<span class="tag">${Util.esc(a.pasillo)}</span>` },
+      { t: 'Actividad', render: a => Util.esc(a.actividad) + (a.descripcion ? `<div class="hint">${Util.esc(a.descripcion)}</div>` : '') },
+      { t: 'Montacarguista', render: a => Util.esc(a.montacarguistaNombre || '—') },
+      { t: 'Atención', cls: 'num', render: a => Util.minutos(a.tiempoAtencion) },
+      { t: 'Total', cls: 'num', render: a => Util.minutos(a.tiempoTotal) },
+      { t: 'Estado', render: a => UI.chip(a.estado) }
+    ],
+    datos: mias.slice().reverse(),
+    vacio: { titulo: 'Sin solicitudes', texto: 'Registre su primera maniobra desde "Solicitar".' }
+  }));
+}
+
+/* ============================= VISTA · TAREAS DE MI ZONA (montacarguista) ============================= */
+function vistaTareas(host) {
+  host.innerHTML = '';
+  const yo = Store.usuario;
+  const mias = Store.actividades.filter(a => a.montacarguista === yo.numero);
+  const enCurso = mias.filter(a => a.estado === 'Aceptada' || a.estado === 'En proceso');
+  const pendientes = Store.actividades.filter(a => a.estado === 'Pendiente' && a.zona === yo.zona);
+  const porConfirmar = mias.filter(a => a.estado === 'Finalizada');
+
+  if (!yo.enTurno) {
+    const avisoTurno = document.createElement('section');
+    avisoTurno.className = 'card';
+    avisoTurno.innerHTML = `<div class="card-b" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap">
+      <div><b>Está fuera de turno.</b> Los acomodadores no lo verán como disponible en la zona ${Util.esc(yo.zona)}.</div>
+      <button class="btn btn-vis btn-sm" id="t-entrar" style="margin-left:auto">Entrar en turno</button></div>`;
+    avisoTurno.querySelector('#t-entrar').onclick = () => App.cambiarTurno(true);
+    host.appendChild(avisoTurno);
+  }
+
+  const resumen = document.createElement('div');
+  resumen.className = 'grid g-3';
+  const hoy = Util.isoDia();
+  resumen.innerHTML =
+    kpi('Mi zona', yo.zona || '—', yo.tipoMontacargas || 'Sin montacargas asignado') +
+    kpi('Pendientes en mi zona', pendientes.length, 'Disponibles para tomar', pendientes.length > 0) +
+    kpi('Terminadas hoy', mias.filter(a => a.fecha === hoy && (a.estado === 'Finalizada' || a.estado === 'Confirmada')).length, 'Actividades realizadas');
+  host.appendChild(resumen);
+
+  /* En curso */
+  const curso = document.createElement('section');
+  curso.className = 'card';
+  curso.innerHTML = `<div class="card-h"><h3>Mi tarea en curso</h3></div>
+    <div class="card-b">${enCurso.length
+      ? `<div class="tareas">${enCurso.map(a => tarjetaTarea(a, a.estado === 'Aceptada'
+          ? `<button class="btn btn-primary btn-sm" data-iniciar="${Util.esc(a.id)}">${UI.icono('play', 15)} Iniciar actividad</button>`
+          : `<button class="btn btn-vis btn-sm" data-fin="${Util.esc(a.id)}">${UI.icono('bandera', 15)} Finalizar actividad</button>`)).join('')}</div>`
+      : `<div class="empty"><h4>Sin tarea activa</h4><p style="margin:0">Tome una solicitud pendiente de su zona para comenzar.</p></div>`}</div>`;
+  host.appendChild(curso);
+
+  /* Disponibles */
+  const dispon = document.createElement('section');
+  dispon.className = 'card';
+  dispon.innerHTML = `<div class="card-h"><h3>Solicitudes pendientes · ${Util.esc(yo.zona || 'sin zona')}</h3>
+      <span class="sync">se actualiza cada ${CONFIG.SINCRONIZAR_MS / 1000} s</span></div>
+    <div class="card-b">${pendientes.length
+      ? `<div class="tareas">${pendientes.map(a => tarjetaTarea(a,
+          `<button class="btn btn-primary btn-sm" data-aceptar="${Util.esc(a.id)}">Aceptar tarea</button>`)).join('')}</div>`
+      : `<div class="empty"><h4>Sin solicitudes pendientes</h4><p style="margin:0">Su zona está al día.</p></div>`}</div>`;
+  host.appendChild(dispon);
+
+  if (porConfirmar.length) {
+    const esperando = document.createElement('section');
+    esperando.className = 'card';
+    esperando.innerHTML = `<div class="card-h"><h3>Esperando confirmación del acomodador</h3></div>
+      <div class="card-b"><div class="tareas">${porConfirmar.map(a => tarjetaTarea(a, '')).join('')}</div></div>`;
+    host.appendChild(esperando);
+  }
+
+  host.querySelectorAll('[data-aceptar]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    await accion('aceptar', { id: b.dataset.aceptar }, 'Tarea aceptada. Registre el inicio cuando llegue al pasillo.').catch(() => { b.disabled = false; });
+  });
+  host.querySelectorAll('[data-iniciar]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    await accion('iniciar', { id: b.dataset.iniciar }, 'Actividad iniciada.').catch(() => { b.disabled = false; });
+  });
+  host.querySelectorAll('[data-fin]').forEach(b => b.onclick = async () => {
+    if (!await UI.confirmar('Finalizar actividad', '¿Confirma que la maniobra quedó terminada? Se registrará la hora de término.', 'Finalizar')) return;
+    b.disabled = true;
+    await accion('finalizar', { id: b.dataset.fin }, 'Actividad finalizada. El acomodador debe confirmarla.').catch(() => { b.disabled = false; });
+  });
+}
+
+/* ============================= VISTA · MI HISTORIAL (montacarguista) ============================= */
+function vistaHistorial(host) {
+  host.innerHTML = '';
+  const mias = Store.actividades.filter(a => a.montacarguista === Store.usuario.numero);
+  const hechas = mias.filter(a => a.estado === 'Finalizada' || a.estado === 'Confirmada');
+  const semana = Util.desdePeriodo('semana');
+
+  const res = document.createElement('div');
+  res.className = 'grid g-3';
+  res.innerHTML =
+    kpi('Actividades realizadas', hechas.length, 'Histórico completo') +
+    kpi('Esta semana', hechas.filter(a => Util.aFecha(a.horaSolicitud) >= semana).length, 'Desde el lunes') +
+    kpi('Tiempo promedio de ejecución', Util.minutos(Util.promedio(mias.map(a => a.tiempoEjecucion))), 'Del inicio al término');
+  host.appendChild(res);
+
+  const porTipo = Util.conteo(hechas, a => a.actividad);
+  const grafico = document.createElement('section');
+  grafico.className = 'card';
+  grafico.innerHTML = `<div class="card-h"><h3>Mis actividades por tipo</h3></div>
+    <div class="card-b">${Graf.barras(porTipo, { destacarMax: true })}</div>`;
+  host.appendChild(grafico);
+
+  host.appendChild(UI.tabla({
+    titulo: 'Bitácora de mis tareas',
+    columnas: [
+      { t: 'Folio', k: 'id', cls: 'num' },
+      { t: 'Fecha', cls: 'num', render: a => Util.fechaHora(a.horaSolicitud) },
+      { t: 'Pasillo', render: a => `<span class="tag">${Util.esc(a.pasillo)}</span>` },
+      { t: 'Actividad', k: 'actividad' },
+      { t: 'Aceptó', cls: 'num', render: a => Util.hora(a.horaAceptacion) },
+      { t: 'Inició', cls: 'num', render: a => Util.hora(a.horaInicio) },
+      { t: 'Terminó', cls: 'num', render: a => Util.hora(a.horaFin) },
+      { t: 'Ejecución', cls: 'num', render: a => Util.minutos(a.tiempoEjecucion) },
+      { t: 'Estado', render: a => UI.chip(a.estado) }
+    ],
+    datos: mias.slice().reverse(),
+    vacio: { titulo: 'Sin tareas registradas', texto: 'Sus tareas aceptadas aparecerán en esta bitácora.' }
+  }));
+}
+</script>
+
+<script>
+"use strict";
+/* ============================= VISTA · BITÁCORA GENERAL (admin y visor) ============================= */
+function vistaActividades(host) {
+  host.innerHTML = '';
+  host.appendChild(Filtro.barra(() => vistaActividades(host)));
+  const datos = Filtro.aplicar(Store.actividades).slice().reverse();
+  const puedeEditar = Store.es('Administrador');
+
+  host.appendChild(UI.tabla({
+    titulo: 'Todas las actividades (' + datos.length + ')',
+    columnas: [
+      { t: 'Folio', k: 'id', cls: 'num' },
+      { t: 'Solicitud', cls: 'num', render: a => Util.fechaHora(a.horaSolicitud) },
+      { t: 'Solicitante', render: a => Util.esc(a.solicitanteNombre || a.solicitante) },
+      { t: 'Zona', k: 'zona' },
+      { t: 'Pasillo', render: a => `<span class="tag">${Util.esc(a.pasillo)}</span>` },
+      { t: 'Actividad', render: a => Util.esc(a.actividad) + (a.descripcion ? `<div class="hint">${Util.esc(a.descripcion)}</div>` : '') },
+      { t: 'Montacarguista', render: a => a.montacarguistaNombre ? Util.esc(a.montacarguistaNombre) + `<div class="hint">${Util.esc(a.tipoMontacargas)}</div>` : '—' },
+      { t: 'Atención', cls: 'num', render: a => Util.minutos(a.tiempoAtencion) },
+      { t: 'Ejecución', cls: 'num', render: a => Util.minutos(a.tiempoEjecucion) },
+      { t: 'Total', cls: 'num', render: a => Util.minutos(a.tiempoTotal) },
+      { t: 'Estado', render: a => UI.chip(a.estado) },
+      { t: 'Comentarios', render: a => Util.esc(a.comentarios || '—') },
+      {
+        t: '', cls: 'acciones', render: a => puedeEditar
+          ? `<button class="btn btn-sm" data-editar="${Util.esc(a.id)}">${UI.icono('editar', 14)} Estado</button>` : ''
+      }
+    ],
+    datos,
+    vacio: { titulo: 'Sin actividades en el periodo', texto: 'Cambie el periodo o los filtros para ver más registros.' }
+  }));
+
+  if (!puedeEditar) return;
+  host.querySelectorAll('[data-editar]').forEach(b => {
+    b.onclick = () => {
+      const a = Store.actividades.find(x => x.id === b.dataset.editar);
+      UI.modal({
+        titulo: 'Cambiar estado · ' + a.id,
+        aceptar: 'Guardar estado',
+        html: `<p class="hint" style="margin:0 0 12px">Pasillo ${Util.esc(a.pasillo)} · ${Util.esc(a.actividad)} · solicitó ${Util.esc(a.solicitanteNombre || a.solicitante)}</p>
+          <div class="field"><label for="ce-estado">Estado</label>
+            <select id="ce-estado">${Util.opciones(CONFIG.ESTADOS, a.estado)}</select>
+            <span class="hint">Regresar a "Pendiente" libera la tarea y borra las horas registradas.</span></div>
+          <div class="field"><label for="ce-com">Comentarios</label>
+            <textarea id="ce-com" maxlength="400">${Util.esc(a.comentarios)}</textarea></div>`,
+        onAceptar: async m => {
+          await accion('cambiarEstado', { id: a.id, estado: m.valor('#ce-estado'), comentarios: m.valor('#ce-com') }, 'Estado actualizado.');
+        }
+      });
+    };
+  });
+}
+
+/* ============================= VISTA · USUARIOS (admin) ============================= */
+async function vistaUsuarios(host) {
+  host.innerHTML = `<section class="card"><div class="card-b"><span class="sync">Cargando usuarios…</span></div></section>`;
+  let usuarios = [];
+  try {
+    usuarios = (await API.call('usuarios')).usuarios;
+  } catch (e) {
+    host.innerHTML = `<section class="card"><div class="empty"><h4>No se pudo cargar el catálogo</h4>
+      <p style="margin:0">${Util.esc(e.message)}</p></div></section>`;
+    return;
+  }
+  host.innerHTML = '';
+
+  const nuevo = document.createElement('button');
+  nuevo.className = 'btn btn-primary btn-sm';
+  nuevo.innerHTML = 'Nuevo usuario';
+  nuevo.onclick = () => formUsuario(null, host);
+
+  host.appendChild(UI.tabla({
+    titulo: 'Usuarios (' + usuarios.length + ')',
+    acciones: nuevo,
+    columnas: [
+      { t: 'Número', k: 'numero', cls: 'num' },
+      { t: 'Nombre', k: 'nombre' },
+      { t: 'Perfil', render: u => `<span class="tag">${Util.esc(u.perfil)}</span>` },
+      { t: 'Zona', render: u => Util.esc(u.zona || '—') },
+      { t: 'Montacargas', render: u => Util.esc(u.tipoMontacargas || '—') },
+      {
+        t: 'Turno', render: u => u.perfil !== 'Montacarguista' ? '—'
+          : u.activo ? '<span class="chip e-Confirmada">En piso</span>'
+            : u.enTurno ? '<span class="chip e-Pendiente">Inactivo</span>' : '<span class="chip e-Cancelada">Fuera</span>'
+      },
+      { t: 'Último acceso', cls: 'num', render: u => u.ultimoAcceso ? Util.fechaHora(u.ultimoAcceso) : '—' },
+      {
+        t: '', cls: 'acciones', render: u => `
+        <button class="btn btn-sm" data-edit="${Util.esc(u.numero)}">${UI.icono('editar', 14)}</button>
+        <button class="btn btn-sm btn-danger" data-del="${Util.esc(u.numero)}">${UI.icono('borrar', 14)}</button>`
+      }
+    ],
+    datos: usuarios,
+    vacio: { titulo: 'Sin usuarios', texto: 'Cree el primer usuario para empezar a operar.' }
+  }));
+
+  host.querySelectorAll('[data-edit]').forEach(b => b.onclick = () =>
+    formUsuario(usuarios.find(u => u.numero === b.dataset.edit), host));
+
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const u = usuarios.find(x => x.numero === b.dataset.del);
+    if (!await UI.confirmar('Eliminar usuario', `Se eliminará a ${u.nombre} (${u.numero}). Sus actividades históricas se conservan.`, 'Eliminar')) return;
+    try {
+      await API.call('eliminarUsuario', { numero: u.numero });
+      UI.aviso('Usuario eliminado.', 'ok');
+      await App.recargar(true);
+    } catch (e) { UI.aviso(e.message, 'mal', 8000); }
+  });
+}
+
+/** Formulario de alta/edición de usuario. */
+function formUsuario(u, host) {
+  const esNuevo = !u;
+  const m = UI.modal({
+    titulo: esNuevo ? 'Nuevo usuario' : 'Editar usuario ' + u.numero,
+    aceptar: esNuevo ? 'Crear usuario' : 'Guardar cambios',
+    html: `
+      <div class="row">
+        <div class="field"><label for="u-num">Número de empleado</label>
+          <input id="u-num" class="mono" inputmode="numeric" value="${esNuevo ? '' : Util.esc(u.numero)}"${esNuevo ? '' : ' readonly'}></div>
+        <div class="field"><label for="u-perfil">Perfil</label>
+          <select id="u-perfil">${Util.opciones(CONFIG.PERFILES, esNuevo ? 'Acomodador' : u.perfil)}</select></div>
+      </div>
+      <div class="field"><label for="u-nombre">Nombre del empleado</label>
+        <input id="u-nombre" value="${esNuevo ? '' : Util.esc(u.nombre)}"></div>
+      <div class="field"><label for="u-pass">Contraseña</label>
+        <input id="u-pass" type="password" autocomplete="new-password" placeholder="${esNuevo ? 'Obligatoria' : 'Déjela vacía para conservar la actual'}">
+        <span class="hint">Se guarda cifrada (SHA-256). Pida al empleado cambiarla en cuanto entre.</span></div>
+      <div id="u-monta" class="row hidden">
+        <div class="field"><label for="u-zona">Zona</label>
+          <select id="u-zona">${Util.opciones(Store.zonas.map(z => z.zona), esNuevo ? '' : u.zona, 'Seleccione…')}</select></div>
+        <div class="field"><label for="u-tipo">Tipo de montacargas</label>
+          <select id="u-tipo">${Util.opciones(CONFIG.MONTACARGAS, esNuevo ? '' : u.tipoMontacargas, 'Seleccione…')}</select></div>
+      </div>`,
+    onAceptar: async mm => {
+      const datos = {
+        numero: mm.valor('#u-num'), nombre: mm.valor('#u-nombre'), perfil: mm.valor('#u-perfil'),
+        zona: mm.valor('#u-zona'), tipoMontacargas: mm.valor('#u-tipo'),
+        password: mm.valor('#u-pass'), nuevo: esNuevo
+      };
+      if (!datos.numero) { mm.error('Capture el número de empleado.'); return false; }
+      if (!datos.nombre) { mm.error('Capture el nombre del empleado.'); return false; }
+      if (esNuevo && !datos.password) { mm.error('Capture una contraseña para el usuario nuevo.'); return false; }
+      if (datos.perfil === 'Montacarguista' && (!datos.zona || !datos.tipoMontacargas)) {
+        mm.error('Un montacarguista necesita zona y tipo de montacargas.'); return false;
+      }
+      await API.call('guardarUsuario', datos);
+      UI.aviso(esNuevo ? 'Usuario creado.' : 'Usuario actualizado.', 'ok');
+      await App.recargar(true);
+    }
+  });
+
+  /* Zona y tipo de montacargas sólo aplican al perfil Montacarguista. */
+  const perfil = m.$('#u-perfil'), caja = m.$('#u-monta');
+  const alterna = () => caja.classList.toggle('hidden', perfil.value !== 'Montacarguista');
+  perfil.onchange = alterna; alterna();
+}
+
+/* ============================= VISTA · ZONAS (admin) ============================= */
+function vistaZonas(host) {
+  host.innerHTML = '';
+  const nuevo = document.createElement('button');
+  nuevo.className = 'btn btn-primary btn-sm';
+  nuevo.textContent = 'Nueva zona';
+  nuevo.onclick = () => formZona(null, host);
+
+  const datos = Store.zonas.map(z => ({
+    zona: z.zona,
+    descripcion: z.descripcion || '',
+    pasillos: Store.pasillosDe(z.zona).length,
+    personal: Store.montacarguistas.filter(m => m.zona === z.zona).length,
+    enPiso: Store.disponiblesEn(z.zona).length
+  }));
+
+  host.appendChild(UI.tabla({
+    titulo: 'Zonas del almacén (' + datos.length + ')',
+    acciones: nuevo,
+    columnas: [
+      { t: 'Zona', render: z => `<span class="tag">${Util.esc(z.zona)}</span>` },
+      { t: 'Descripción', render: z => Util.esc(z.descripcion || '—') },
+      { t: 'Pasillos', k: 'pasillos', cls: 'num' },
+      { t: 'Montacarguistas', cls: 'num', render: z => z.enPiso + ' / ' + z.personal },
+      {
+        t: '', cls: 'acciones', render: z => `
+        <button class="btn btn-sm" data-edit="${Util.esc(z.zona)}">${UI.icono('editar', 14)}</button>
+        <button class="btn btn-sm btn-danger" data-del="${Util.esc(z.zona)}">${UI.icono('borrar', 14)}</button>`
+      }
+    ],
+    datos,
+    vacio: { titulo: 'Sin zonas', texto: 'Cree las zonas del almacén; los pasillos se cuelgan de ellas.' }
+  }));
+
+  host.querySelectorAll('[data-edit]').forEach(b => b.onclick = () =>
+    formZona(Store.zonas.find(z => z.zona === b.dataset.edit), host));
+
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!await UI.confirmar('Eliminar zona', `Se eliminará la zona ${b.dataset.del}. Debe estar sin pasillos ni personal asignado.`, 'Eliminar')) return;
+    try {
+      await API.call('eliminarZona', { zona: b.dataset.del });
+      UI.aviso('Zona eliminada.', 'ok');
+      await App.recargar(true);
+    } catch (e) { UI.aviso(e.message, 'mal', 8000); }
+  });
+}
+
+function formZona(z, host) {
+  const esNuevo = !z;
+  UI.modal({
+    titulo: esNuevo ? 'Nueva zona' : 'Editar zona ' + z.zona,
+    aceptar: esNuevo ? 'Crear zona' : 'Guardar cambios',
+    html: `<div class="field"><label for="z-nom">Nombre de la zona</label>
+        <input id="z-nom" value="${esNuevo ? '' : Util.esc(z.zona)}" placeholder="Ej. Zona A / Piso 2 / Refrigerados"></div>
+      <div class="field"><label for="z-desc">Descripción</label>
+        <input id="z-desc" value="${esNuevo ? '' : Util.esc(z.descripcion || '')}" placeholder="Opcional"></div>`,
+    onAceptar: async m => {
+      const zona = m.valor('#z-nom');
+      if (!zona) { m.error('Capture el nombre de la zona.'); return false; }
+      await API.call('guardarZona', { zona, descripcion: m.valor('#z-desc'), original: esNuevo ? '' : z.zona });
+      UI.aviso(esNuevo ? 'Zona creada.' : 'Zona actualizada.', 'ok');
+      await App.recargar(true);
+    }
+  });
+}
+
+/* ============================= VISTA · PASILLOS (admin) ============================= */
+function vistaPasillos(host) {
+  host.innerHTML = '';
+  if (!Store.zonas.length) {
+    host.innerHTML = `<section class="card"><div class="empty"><h4>Primero cree una zona</h4>
+      <p style="margin:0">Cada pasillo pertenece a una zona: capture las zonas antes que los pasillos.</p></div></section>`;
+    return;
+  }
+  const nuevo = document.createElement('button');
+  nuevo.className = 'btn btn-primary btn-sm';
+  nuevo.textContent = 'Nuevo pasillo';
+  nuevo.onclick = () => formPasillo(null, host);
+
+  host.appendChild(UI.tabla({
+    titulo: 'Pasillos (' + Store.pasillos.length + ')',
+    acciones: nuevo,
+    columnas: [
+      { t: 'Pasillo', render: p => `<span class="tag">${Util.esc(p.pasillo)}</span>` },
+      { t: 'Zona', k: 'zona' },
+      {
+        t: 'Actividad histórica', cls: 'num',
+        render: p => String(Store.actividades.filter(a => a.pasillo === p.pasillo).length)
+      },
+      {
+        t: '', cls: 'acciones', render: p => `
+        <button class="btn btn-sm" data-edit="${Util.esc(p.pasillo)}">${UI.icono('editar', 14)}</button>
+        <button class="btn btn-sm btn-danger" data-del="${Util.esc(p.pasillo)}">${UI.icono('borrar', 14)}</button>`
+      }
+    ],
+    datos: Store.pasillos,
+    vacio: { titulo: 'Sin pasillos', texto: 'Capture los pasillos de cada zona para poder solicitar maniobras.' }
+  }));
+
+  host.querySelectorAll('[data-edit]').forEach(b => b.onclick = () =>
+    formPasillo(Store.pasillos.find(p => p.pasillo === b.dataset.edit), host));
+
+  host.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!await UI.confirmar('Eliminar pasillo', `Se eliminará el pasillo ${b.dataset.del} del catálogo.`, 'Eliminar')) return;
+    try {
+      await API.call('eliminarPasillo', { pasillo: b.dataset.del });
+      UI.aviso('Pasillo eliminado.', 'ok');
+      await App.recargar(true);
+    } catch (e) { UI.aviso(e.message, 'mal', 8000); }
+  });
+}
+
+function formPasillo(p, host) {
+  const esNuevo = !p;
+  UI.modal({
+    titulo: esNuevo ? 'Nuevo pasillo' : 'Editar pasillo ' + p.pasillo,
+    aceptar: esNuevo ? 'Crear pasillo' : 'Guardar cambios',
+    html: `<div class="row">
+        <div class="field"><label for="p-nom">Pasillo</label>
+          <input id="p-nom" value="${esNuevo ? '' : Util.esc(p.pasillo)}" placeholder="Ej. A-01"></div>
+        <div class="field"><label for="p-zona">Zona</label>
+          <select id="p-zona">${Util.opciones(Store.zonas.map(z => z.zona), esNuevo ? '' : p.zona, 'Seleccione…')}</select></div>
+      </div>
+      <p class="hint" style="margin:0">El nombre del pasillo debe ser único en todo el almacén: de él se deduce la zona al solicitar.</p>`,
+    onAceptar: async m => {
+      const pasillo = m.valor('#p-nom'), zona = m.valor('#p-zona');
+      if (!pasillo) { m.error('Capture el nombre del pasillo.'); return false; }
+      if (!zona) { m.error('Seleccione la zona a la que pertenece.'); return false; }
+      await API.call('guardarPasillo', { pasillo, zona, original: esNuevo ? '' : p.pasillo });
+      UI.aviso(esNuevo ? 'Pasillo creado.' : 'Pasillo actualizado.', 'ok');
+      await App.recargar(true);
+    }
+  });
+}
+
+/* ==============================================================================================
+   MÓDULO App — arranque, navegación por perfil, sincronización y sesión
+   ============================================================================================== */
+const VISTAS = {
+  tablero:        { titulo: 'Tablero', sub: 'Indicadores de la operación', icono: 'tablero', render: vistaTablero, perfiles: ['Administrador', 'Visor', 'Acomodador', 'Montacarguista'] },
+  tareas:         { titulo: 'Tareas de mi zona', sub: 'Solicitudes disponibles y tarea en curso', icono: 'tareas', render: vistaTareas, perfiles: ['Montacarguista'] },
+  historial:      { titulo: 'Mi historial', sub: 'Actividades que he realizado', icono: 'historial', render: vistaHistorial, perfiles: ['Montacarguista'] },
+  solicitar:      { titulo: 'Solicitar montacargas', sub: 'Registre una maniobra para su pasillo', icono: 'solicitud', render: vistaSolicitar, perfiles: ['Acomodador', 'Administrador'] },
+  misSolicitudes: { titulo: 'Mis solicitudes', sub: 'Seguimiento y confirmación de cierre', icono: 'lista', render: vistaMisSolicitudes, perfiles: ['Acomodador'] },
+  actividades:    { titulo: 'Bitácora general', sub: 'Todas las actividades registradas', icono: 'lista', render: vistaActividades, perfiles: ['Administrador', 'Visor'] },
+  usuarios:       { titulo: 'Usuarios', sub: 'Altas, cambios y bajas de personal', icono: 'usuarios', render: vistaUsuarios, perfiles: ['Administrador'] },
+  zonas:          { titulo: 'Zonas', sub: 'Áreas del almacén', icono: 'zonas', render: vistaZonas, perfiles: ['Administrador'] },
+  pasillos:       { titulo: 'Pasillos', sub: 'Pasillos por zona', icono: 'pasillos', render: vistaPasillos, perfiles: ['Administrador'] }
+};
+
+const App = {
+  reloj: null,
+
+  /* ------------------------------ Arranque ------------------------------ */
+  async iniciar() {
+    App.cablearMarco();
+    const guardada = Guardado.leer('api_url');
+    if (!CONFIG.API_URL && guardada) CONFIG.API_URL = guardada;
+    App.mostrarLogin();
+
+    if (!API.configurada()) {
+      const caja = document.getElementById('li-config');
+      caja.classList.remove('hidden');
+      caja.innerHTML = `<b>Falta conectar la base de datos.</b> Edite <code>CONFIG.API_URL</code> en index.html
+        con la URL /exec de su Web App de Apps Script, o péguela aquí para esta sesión:
+        <div style="display:flex; gap:8px; margin-top:8px">
+          <input id="cfg-url" placeholder="https://script.google.com/macros/s/…/exec" style="font-size:12.5px">
+          <button class="btn btn-sm" id="cfg-ok" type="button">Usar</button></div>`;
+      caja.querySelector('#cfg-ok').onclick = () => {
+        const u = caja.querySelector('#cfg-url').value.trim();
+        if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return UI.aviso('La URL debe terminar en /exec.', 'mal');
+        CONFIG.API_URL = u; Guardado.escribir('api_url', u);
+        caja.classList.add('hidden');
+        UI.aviso('Conexión configurada. Inicie sesión.', 'ok');
+      };
+      return;
+    }
+    /* Sesión recordada: se valida contra el servidor antes de entrar. */
+    if (Store.token) {
+      try {
+        const d = await API.call('bootstrap');
+        App.entrar(d);
+      } catch (e) { Store.cerrarSesion(); }
+    }
+  },
+
+  /** Eventos del marco: menú, salir, refrescar, turno, login. */
+  cablearMarco() {
+    document.getElementById('form-login').addEventListener('submit', App.login);
+    document.getElementById('btn-salir').onclick = App.salir;
+    document.getElementById('btn-refrescar').onclick = () => App.recargar(true).then(() => UI.aviso('Información actualizada.', 'ok', 2500));
+    document.getElementById('btn-menu').onclick = () => document.body.classList.toggle('menu-abierto');
+    document.getElementById('sw-turno').onchange = e => App.cambiarTurno(e.target.checked);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Store.token) App.sincronizar(); });
+  },
+
+  mostrarLogin() {
+    document.getElementById('pantalla-login').classList.remove('hidden');
+    document.getElementById('pantalla-app').classList.add('hidden');
+    if (App.reloj) { clearInterval(App.reloj); App.reloj = null; }
+  },
+
+  /* ------------------------------ Sesión ------------------------------ */
+  async login(ev) {
+    ev.preventDefault();
+    const usuario = document.getElementById('li-usuario').value.trim();
+    const password = document.getElementById('li-password').value;
+    const err = document.getElementById('li-error');
+    const btn = document.getElementById('li-btn');
+    err.classList.add('hidden');
+    if (!usuario || !password) { err.textContent = 'Capture su número de empleado y su contraseña.'; err.classList.remove('hidden'); return; }
+
+    btn.disabled = true; btn.textContent = 'Verificando…';
+    try {
+      const r = await API.call('login', { usuario, password });
+      Store.abrirSesion(r.token, r.usuario);
+      document.getElementById('li-password').value = '';
+      const d = await API.call('bootstrap');
+      App.entrar(d);
+      UI.aviso('Bienvenido, ' + r.usuario.nombre.split(' ')[0] + '.', 'ok', 3500);
+    } catch (e) {
+      err.textContent = e.message; err.classList.remove('hidden');
+    } finally { btn.disabled = false; btn.textContent = 'Entrar'; }
+  },
+
+  async salir() {
+    try { await API.call('logout'); } catch (e) { /* la sesión local se cierra de todos modos */ }
+    Store.cerrarSesion();
+    document.getElementById('nav').innerHTML = '';
+    App.mostrarLogin();
+    UI.aviso('Sesión cerrada.', 'ok', 2500);
+  },
+
+  sesionExpirada(mensaje) {
+    Store.cerrarSesion();
+    App.mostrarLogin();
+    UI.aviso(mensaje || 'Su sesión expiró. Vuelva a iniciar sesión.', 'avisa', 8000);
+  },
+
+  /** Ya autenticado: aplica catálogos, dibuja el menú y arranca la sincronización. */
+  async entrar(datos) {
+    App.aplicarBootstrap(datos);
+    document.getElementById('pantalla-login').classList.add('hidden');
+    document.getElementById('pantalla-app').classList.remove('hidden');
+    App.pintarMenu();
+    const inicio = Store.es('Montacarguista') ? 'tareas' : Store.es('Acomodador') ? 'solicitar' : 'tablero';
+    await App.cargarActividades();
+    App.ir(inicio);
+    if (App.reloj) clearInterval(App.reloj);
+    App.reloj = setInterval(App.sincronizar, CONFIG.SINCRONIZAR_MS);
+  },
+
+  aplicarBootstrap(d) {
+    Store.usuario = d.usuario;
+    Store.zonas = d.zonas || [];
+    Store.pasillos = d.pasillos || [];
+    Store.montacarguistas = d.montacarguistas || [];
+    document.getElementById('sf-nombre').textContent = d.usuario.nombre;
+    document.getElementById('sf-perfil').textContent = d.usuario.perfil + (d.usuario.zona ? ' · ' + d.usuario.zona : '');
+    const cajaTurno = document.getElementById('sf-turno');
+    cajaTurno.classList.toggle('hidden', d.usuario.perfil !== 'Montacarguista');
+    document.getElementById('sw-turno').checked = !!d.usuario.enTurno;
+  },
+
+  /* ------------------------------ Navegación ------------------------------ */
+  pintarMenu() {
+    const nav = document.getElementById('nav');
+    nav.innerHTML = '';
+    Object.keys(VISTAS).forEach(clave => {
+      const v = VISTAS[clave];
+      if (v.perfiles.indexOf(Store.usuario.perfil) === -1) return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.vista = clave;
+      b.innerHTML = `${UI.icono(v.icono)}<span>${Util.esc(v.titulo)}</span><span class="badge hidden"></span>`;
+      b.onclick = () => { App.ir(clave); document.body.classList.remove('menu-abierto'); };
+      nav.appendChild(b);
+    });
+    App.pintarInsignias();
+  },
+
+  /** Contadores en el menú: lo que exige acción del usuario en sesión. */
+  pintarInsignias() {
+    const cuenta = {};
+    if (Store.es('Montacarguista')) {
+      cuenta.tareas = Store.actividades.filter(a => a.estado === 'Pendiente' && a.zona === Store.usuario.zona).length;
+    }
+    if (Store.es('Acomodador')) {
+      cuenta.misSolicitudes = Store.actividades.filter(a => a.estado === 'Finalizada' && a.solicitante === Store.usuario.numero).length;
+    }
+    if (Store.es('Administrador', 'Visor')) {
+      cuenta.actividades = Store.actividades.filter(a => a.estado === 'Pendiente').length;
+    }
+    document.querySelectorAll('#nav button').forEach(b => {
+      const n = cuenta[b.dataset.vista] || 0;
+      const badge = b.querySelector('.badge');
+      badge.textContent = n;
+      badge.classList.toggle('hidden', n === 0);
+    });
+  },
+
+  ir(clave) {
+    const v = VISTAS[clave];
+    if (!v || v.perfiles.indexOf(Store.usuario.perfil) === -1) return;
+    Store.vista = clave;
+    document.querySelectorAll('#nav button').forEach(b =>
+      b.setAttribute('aria-current', b.dataset.vista === clave ? 'page' : 'false'));
+    document.getElementById('tb-titulo').textContent = v.titulo;
+    document.getElementById('tb-sub').textContent = v.sub || '';
+    const host = document.getElementById('vista');
+    host.innerHTML = '';
+    v.render(host);
+    host.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  },
+
+  /* ------------------------------ Datos ------------------------------ */
+  async cargarActividades() {
+    const d = await API.call('actividades');
+    const previas = Store.actividades;
+    Store.actividades = d.actividades || [];
+    Store.ultimaSync = new Date();
+    document.getElementById('tb-sync').textContent = 'Actualizado ' +
+      Store.ultimaSync.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+    App.notificar(previas);
+    App.pintarInsignias();
+  },
+
+  /**
+   * Refresca datos y redibuja la vista actual.
+   * @param {boolean} tambienCatalogos recarga zonas, pasillos y personal.
+   */
+  async recargar(tambienCatalogos = true) {
+    try {
+      if (tambienCatalogos) App.aplicarBootstrap(await API.call('bootstrap'));
+      await App.cargarActividades();
+      if (Store.usuario) App.ir(Store.vista);
+    } catch (e) {
+      UI.aviso(e.message, 'mal', 8000);
+    }
+  },
+
+  /** Ciclo automático: sólo datos, sin perder el desplazamiento si no hay cambios. */
+  async sincronizar() {
+    if (!Store.token || document.hidden) return;
+    try {
+      const antes = JSON.stringify(Store.actividades.map(a => a.id + a.estado));
+      App.aplicarBootstrap(await API.call('bootstrap'));
+      await App.cargarActividades();
+      const despues = JSON.stringify(Store.actividades.map(a => a.id + a.estado));
+      const abierto = document.querySelector('.modal-bg');
+      if (antes !== despues && !abierto) App.ir(Store.vista);
+    } catch (e) { /* la sincronización silenciosa no molesta al usuario */ }
+  },
+
+  /** Avisos de novedades relevantes para el perfil en sesión. */
+  notificar(previas) {
+    if (!previas.length && !Store.idsVistos.size) {          // primera carga: sólo memoriza
+      Store.actividades.forEach(a => Store.idsVistos.add(a.id + '|' + a.estado));
+      return;
+    }
+    Store.actividades.forEach(a => {
+      const firma = a.id + '|' + a.estado;
+      if (Store.idsVistos.has(firma)) return;
+      Store.idsVistos.add(firma);
+      if (Store.es('Montacarguista') && a.estado === 'Pendiente' && a.zona === Store.usuario.zona) {
+        UI.aviso('Nueva solicitud en ' + a.pasillo + ': ' + a.actividad, 'avisa', 9000);
+      }
+      if (Store.es('Acomodador') && a.estado === 'Finalizada' && a.solicitante === Store.usuario.numero) {
+        UI.aviso((a.montacarguistaNombre || 'El montacarguista') + ' terminó la maniobra en ' + a.pasillo + '. Confirme el cierre.', 'avisa', 12000);
+      }
+      if (Store.es('Administrador') && a.estado === 'Pendiente' &&
+        Store.disponiblesEn(a.zona).length === 0) {
+        UI.aviso('Solicitud pendiente en ' + a.zona + ' sin montacarguistas en turno.', 'avisa', 9000);
+      }
+    });
+  },
+
+  /* ------------------------------ Turno ------------------------------ */
+  async cambiarTurno(activo) {
+    try {
+      await API.call('turno', { activo });
+      Store.usuario.enTurno = activo;
+      document.getElementById('sw-turno').checked = activo;
+      UI.aviso(activo ? 'Está en turno: recibirá las solicitudes de su zona.' : 'Salió de turno.', 'ok', 3500);
+      await App.recargar(true);
+    } catch (e) {
+      document.getElementById('sw-turno').checked = !activo;
+      UI.aviso(e.message, 'mal', 8000);
+    }
+  }
+};
+
+/* Arranque */
+document.addEventListener('DOMContentLoaded', () => App.iniciar());
+</script>
+</body>
+</html>
